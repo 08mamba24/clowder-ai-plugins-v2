@@ -1,11 +1,29 @@
 {
   "schemaVersion": 1,
   "id": "gpt-pro",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "name": "砚砚Pro",
   "description": "通过已授权的 Personal Chrome 会话接收人工终审票。",
   "kind": "cli-harness",
   "binary": { "name": "node", "skipVersionProbe": true },
   "runtime": { "protocol": "acp" },
-  "hook": { "command": ["node", "launch.mjs"], "actions": ["resolve_launch"] }
+  "hook": { "command": ["node", "launch.mjs"], "actions": ["resolve_launch", "configure"] },
+  "settings": [
+    {
+      "key": "conversationUrl",
+      "label": "已授权的 ChatGPT 聊天地址",
+      "type": "text",
+      "required": true,
+      "placeholder": "https://chatgpt.com/c/…",
+      "monospace": true
+    },
+    {
+      "key": "pairingFile",
+      "label": "本机配对记录路径",
+      "type": "text",
+      "required": true,
+      "description": "填写原 Personal Chrome Host 的 pairing.json 文件路径。",
+      "monospace": true
+    }
+  ]
 }

@@ -2,8 +2,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { openAir } from './air.mjs';
 import { isHostToken, openChromeHost } from './chrome-host.mjs';
 
-const reviewPrefix = '@gpt-pro /pro-review\n';
-const confirmPattern = /^@gpt-pro \/pro-ack ([A-Za-z0-9_-]{1,100})$/;
+const reviewPrefix = /^@(?:gpt-pro|砚砚Pro) \/pro-review\n/;
+const confirmPattern = /^@(?:gpt-pro|砚砚Pro) \/pro-ack ([A-Za-z0-9_-]{1,100})$/;
 const ticketPattern = /^conversation: ([A-Za-z0-9-]{1,200})\npackage-sha256: ([a-f0-9]{64})\n\n([\s\S]+)$/;
 const receiptPrefix = '砚砚Pro 回执 `';
 const assistantTimeout = 5 * 60_000;
@@ -16,14 +16,14 @@ function humanContent(row) {
   return row.content.replaceAll('\r\n', '\n');
 }
 
-function readTicket(row, conversation) {
+function readTicket(row) {
   const input = humanContent(row);
-  const match = input.startsWith(reviewPrefix) && input.slice(reviewPrefix.length).match(ticketPattern);
+  const prefix = input.match(reviewPrefix);
+  const match = prefix && input.slice(prefix[0].length).match(ticketPattern);
   if (!match || !match[3].trim() || Buffer.byteLength(match[3]) > 24 * 1024) {
     throw new Error('请按 /pro-review 票面填写会话、完整候选包 SHA-256 和审阅正文');
   }
   const [, conversationId, packageHash, material] = match;
-  if (conversationId !== conversation) throw new Error('终审票会话与本机指定的 Pro 会话不符');
   return { conversationId, packageHash, material, sourceId: row.id, key: 'air-pro-v1:' + row.id };
 }
 
@@ -73,10 +73,12 @@ export async function runReview(env, signal, { timeoutMs = assistantTimeout, pol
   const ack = humanContent(source).match(confirmPattern);
   if (ack) ({ source, recent } = await air.readTurn(signal, ack[1]));
 
-  const ticket = readTicket(source, env.CLOWDER_PRO_CONVERSATION_ID);
+  const ticket = readTicket(source);
+  const bindingSettings = await air.readBinding(signal);
+  if (ticket.conversationId !== bindingSettings.conversationId) throw new Error('终审票会话与本机指定的 Pro 会话不符');
   const published = publishedReceipt(recent, air.agentId, ticket);
   if (ack && !published) throw new Error('Air 尚无完整回帖，Personal Chrome 保留待收回执');
-  const host = await openChromeHost(env.CLOWDER_PRO_PAIRING_FILE);
+  const host = await openChromeHost(bindingSettings.pairingFile);
   if (published) {
     const acknowledged = await host.ack(ticket.conversationId, ticket.key, published, signal);
     return acknowledged

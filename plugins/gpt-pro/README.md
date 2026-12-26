@@ -4,10 +4,12 @@
 
 ## 票面和回执
 
-由操作者为这一个成员指定 `CLOWDER_PRO_AGENT_ID`、唯一允许的 `CLOWDER_PRO_CONVERSATION_ID` 以及原有私有配对记录的绝对路径 `CLOWDER_PRO_PAIRING_FILE`。在 Chrome 对指定对话授权后，待发材料由人类在原话题用以下格式确认。会话 ID 必须与操作者指定的值一致。
+在 Air「设置 → 插件」点击「添加」，从本地 `plugins/gpt-pro` 目录安装。打开砚砚Pro 插件设置，填写已授权的 ChatGPT 聊天地址和原 Personal Chrome Host 的 `pairing.json` 绝对路径，点击「保存并应用」。在「成员」中新建一个使用砚砚Pro 的成员。插件会绑定实例中唯一使用该运行方式的成员，保存设置后即可发送终审票。
+
+待发材料由人类在原话题用以下格式确认。会话 ID 必须与设置里的聊天地址一致。旧的隔离验收入口仍可用 `CLOWDER_PRO_AGENT_ID`、`CLOWDER_PRO_CONVERSATION_ID` 和 `CLOWDER_PRO_PAIRING_FILE` 启动。
 
 ```text
-@gpt-pro /pro-review
+@砚砚Pro /pro-review
 conversation: fixture-pro-review
 package-sha256: 75c3a34103b5e3a9acfa128bb969ce53bd72590c880144ca151a39050bdec6ad
 
@@ -16,7 +18,7 @@ package-sha256: 75c3a34103b5e3a9acfa128bb969ce53bd72590c880144ca151a39050bdec6ad
 
 插件从 Air 回读当前回合绑定的原始人工消息，只发送票内正文、原消息 ID、声明的候选包哈希和固定回执指令。首版使用纯文本，包哈希由审阅人事先核对并填写。附件、话题历史和系统提示不进入浏览器桥。
 
-Personal Chrome Host 的回执必须带有匹配的请求、幂等键、版本和页面消息 ID。终审回复还要匹配 Host 的会话与原消息，并在首行原样返回票的绑定标识。通过校验后，Air 把裁决保存为原话题里关联原消息的一条成员回帖。Host 收件记录保留到 Air 已提交该回帖。随后可在原话题发 `@gpt-pro /pro-ack <原消息ID>` 确认收件。Air 的「重试」仍指向原票时也可完成确认，并沿用原回帖。
+Personal Chrome Host 的回执必须带有匹配的请求、幂等键、版本和页面消息 ID。终审回复还要匹配 Host 的会话与原消息，并在首行原样返回票的绑定标识。通过校验后，Air 把裁决保存为原话题里关联原消息的一条成员回帖。Host 收件记录保留到 Air 已提交该回帖。随后可在原话题发 `@砚砚Pro /pro-ack <原消息ID>` 确认收件。Air 的「重试」仍指向原票时也可完成确认，并沿用原回帖。
 
 超时或回执不明时重试原消息，沿用 Host 幂等键。重新发送一张票会产生新的 Air 消息 ID。回帖绑定失败的票保留在 Host 供核对。
 

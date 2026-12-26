@@ -60,31 +60,46 @@ func TestGptProExternalACP(t *testing.T) {
 		t.Fatalf("Chrome fixture not ready: %v", ready.Err())
 	}
 
-	member := store.Agent{ID: "gpt-pro", Name: "gpt-pro", DisplayName: "砚砚Pro", Adapter: "gpt-pro",
-		Aliases: []string{"gpt-pro"}, Available: true, CustomName: true}
-	t.Setenv("CLOWDER_PRO_AGENT_ID", member.ID)
-	t.Setenv("CLOWDER_PRO_CONVERSATION_ID", "fixture-pro-review")
-	t.Setenv("CLOWDER_PRO_PAIRING_FILE", ready.Text())
-	srv, st, eng, db := newTestServer(t, member)
+	t.Setenv("CLOWDER_PRO_AGENT_ID", "")
+	t.Setenv("CLOWDER_PRO_CONVERSATION_ID", "")
+	t.Setenv("CLOWDER_PRO_PAIRING_FILE", "")
+	srv, st, eng, db := newTestServer(t)
 	pm := plugins.NewManager(filepath.Join(t.TempDir(), "plugins"), srv.runners)
 	pm.SetBundledDirs()
-	installed, err := pm.Install(ctx, plugins.InstallRequest{Source: plugin})
-	if err != nil || len(installed.Installed) != 1 || installed.Installed[0].ID != member.Adapter {
-		t.Fatalf("install fixture plugin: %+v, %v", installed, err)
-	}
+	srv.SetPluginsManager(pm)
 	emptyDir := t.TempDir()
 	t.Cleanup(func() {
 		empty := plugins.NewManager(emptyDir, srv.runners)
 		empty.SetBundledDirs()
 		empty.Reload()
 	})
-	if _, err := srv.runners.Get(member.Adapter); err != nil {
-		t.Fatal(err)
-	}
-
 	testHTTP := httptest.NewServer(srv.Handler())
 	t.Cleanup(testHTTP.Close)
 	eng.SetCLIEnv(testHTTP.URL, "clowder", db)
+	var installed plugins.InstallResult
+	postJSON(t, srv.Handler(), "/api/v1/plugins/install", plugins.InstallRequest{Source: plugin}, http.StatusOK, &installed, withLocal)
+	if len(installed.Installed) != 1 || installed.Installed[0].ID != "gpt-pro" {
+		t.Fatalf("install fixture plugin: %+v", installed)
+	}
+	settingsRoute := "/api/v1/plugins/gpt-pro/settings"
+	settings := plugins.SaveSettingsRequest{Values: map[string]any{
+		"conversationUrl": "https://example.invalid/c/fixture-pro-review", "pairingFile": ready.Text(),
+	}}
+	doJSON(t, srv.Handler(), http.MethodPut, settingsRoute, settings, http.StatusBadRequest, nil, withLocal)
+	settings.Values["conversationUrl"] = "https://chatgpt.com/c/fixture-pro-review"
+	doJSON(t, srv.Handler(), http.MethodPut, settingsRoute, settings, http.StatusOK, nil, withLocal)
+	var snapshot plugins.SettingsSnapshot
+	getJSON(t, srv.Handler(), settingsRoute, &snapshot, withLocal)
+	if !snapshot.Configured || snapshot.Values["conversationUrl"] != settings.Values["conversationUrl"] {
+		t.Fatalf("plugin settings were not saved: %+v", snapshot)
+	}
+	var member store.Agent
+	postJSON(t, srv.Handler(), "/api/v1/agents", store.Agent{
+		Name: "砚砚Pro", DisplayName: "砚砚Pro", Adapter: "gpt-pro", Available: true,
+	}, http.StatusCreated, &member, withLocal)
+	if member.ID == "" || member.ID == "gpt-pro" || member.Adapter != "gpt-pro" {
+		t.Fatalf("expected a UI-style generated member ID: %+v", member)
+	}
 	tp, err := st.CreateTopic(ctx, store.Topic{Title: "模拟终审", PreferredAgentIDs: []string{member.ID}}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +115,7 @@ func TestGptProExternalACP(t *testing.T) {
 	const hash = "75c3a34103b5e3a9acfa128bb969ce53bd72590c880144ca151a39050bdec6ad"
 	var posted engine.PostResult
 	postJSON(t, srv.Handler(), path+"/messages", map[string]string{
-		"content": "@gpt-pro /pro-review\nconversation: fixture-pro-review\npackage-sha256: " + hash + "\n\n" + body,
+		"content": "@砚砚Pro /pro-review\nconversation: fixture-pro-review\npackage-sha256: " + hash + "\n\n" + body,
 	}, http.StatusCreated, &posted)
 	eng.Wait()
 
@@ -155,7 +170,7 @@ func TestGptProExternalACP(t *testing.T) {
 		t.Fatalf("post-commit ACK not recorded in fixture ledger: %v %s", err, ledger)
 	}
 	postJSON(t, srv.Handler(), path+"/messages", map[string]string{
-		"content": "@gpt-pro 普通点名不发审",
+		"content": "@砚砚Pro 普通点名不发审",
 	}, http.StatusCreated, nil)
 	eng.Wait()
 	rows = read()
@@ -166,5 +181,5 @@ func TestGptProExternalACP(t *testing.T) {
 	if err != nil || string(after) != string(trace) {
 		t.Fatalf("ordinary prompt changed the outbound fixture trace: %v", err)
 	}
-	t.Logf("Air verified one final with trigger %s, package %s, one browser submission, and durable ACK", posted.Message.ID, hash)
+	t.Logf("Air hot-installed and configured the plugin, then verified one final with trigger %s, package %s, one browser submission, and durable ACK", posted.Message.ID, hash)
 }

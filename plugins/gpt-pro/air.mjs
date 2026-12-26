@@ -1,5 +1,27 @@
+import { isAbsolute } from 'node:path';
+
 const localHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
 const safeID = /^[A-Za-z0-9_-]{1,100}$/;
+const pluginId = 'gpt-pro';
+
+export function parseBindingSettings(values) {
+  let conversationId;
+  try {
+    const url = new URL(values?.conversationUrl);
+    const match = /^\/c\/([A-Za-z0-9-]{1,200})\/?$/.exec(url.pathname);
+    if (url.origin === 'https://chatgpt.com' && !url.username && !url.password && match) {
+      conversationId = match[1];
+    }
+  } catch {
+    // The settings form reports the same error for a missing or malformed URL.
+  }
+  if (!conversationId) throw new Error('请填写已授权的 ChatGPT 聊天地址');
+  const pairingFile = values?.pairingFile;
+  if (typeof pairingFile !== 'string' || !isAbsolute(pairingFile) || pairingFile.includes('\0')) {
+    throw new Error('请填写本机配对记录的绝对路径');
+  }
+  return { conversationId, pairingFile };
+}
 
 export function openAir(env) {
   let base;
@@ -12,14 +34,14 @@ export function openAir(env) {
   }
   const { CLOWDER_TOPIC_ID: topicId, CLOWDER_MESSAGE_ID: messageId, CLOWDER_AGENT_ID: agentId } = env;
   if (![topicId, messageId, agentId].every((id) => typeof id === 'string' && safeID.test(id))
-      || agentId !== env.CLOWDER_PRO_AGENT_ID) {
+      || (env.CLOWDER_PRO_AGENT_ID && agentId !== env.CLOWDER_PRO_AGENT_ID)) {
     throw new Error('此回合缺少 Air 来源，或成员未经本机授权');
   }
 
   const path = '/api/v1/topics/' + topicId;
-  async function get(suffix, signal) {
+  async function get(resource, signal) {
     try {
-      const response = await fetch(new URL(path + suffix, base), {
+      const response = await fetch(new URL(resource, base), {
         redirect: 'error',
         signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
       });
@@ -33,8 +55,24 @@ export function openAir(env) {
   return {
     agentId,
     messageId,
+    async readBinding(signal) {
+      if (env.CLOWDER_PRO_AGENT_ID) {
+        return { conversationId: env.CLOWDER_PRO_CONVERSATION_ID, pairingFile: env.CLOWDER_PRO_PAIRING_FILE };
+      }
+      const settings = await get('/api/v1/plugins/' + pluginId + '/settings', signal);
+      if (settings?.pluginId !== pluginId || settings.configured !== true) {
+        throw new Error('请在 Air 插件设置中保存砚砚Pro 的聊天地址和配对记录路径');
+      }
+      const binding = parseBindingSettings(settings.values);
+      const { agents } = await get('/api/v1/agents', signal);
+      const members = Array.isArray(agents) ? agents.filter((agent) => agent.adapter === pluginId) : [];
+      if (members.length !== 1 || members[0].id !== agentId) {
+        throw new Error('此 Air 实例须只配置一个使用砚砚Pro 运行方式的成员');
+      }
+      return binding;
+    },
     async readTurn(signal, ackSource) {
-      const { topic } = await get('', signal);
+      const { topic } = await get(path, signal);
       if (topic?.id !== topicId || topic.archived || topic.externalKey) {
         throw new Error('终审票须来自 Air 普通本地话题');
       }
@@ -42,7 +80,7 @@ export function openAir(env) {
       let before = 0;
       let turn;
       for (let page = 0; page < 20; page++) {
-        const { messages, hasMore, oldestSeq } = await get('/messages?compact=1&limit=50&beforeSeq=' + before, signal);
+        const { messages, hasMore, oldestSeq } = await get(path + '/messages?compact=1&limit=50&beforeSeq=' + before, signal);
         if (!Array.isArray(messages) || messages.some((row) => row.topicId !== topicId)) break;
         recent.push(...messages);
         turn ??= messages.find((row) => row.id === messageId);
