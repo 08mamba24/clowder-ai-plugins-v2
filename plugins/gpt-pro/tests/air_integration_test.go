@@ -212,5 +212,46 @@ func TestGptProExternalACP(t *testing.T) {
 	if err != nil || strings.Count(string(ledger), "assistantReturnAckedAt") != 3 || strings.Contains(string(ledger), `"assistantReturn":`) {
 		t.Fatalf("expected post-commit ACKs for the review and both chat replies: %v %s", err, ledger)
 	}
-	t.Logf("Air verified a review plus two ordinary chat turns and a deduplicated retry through the installed plugin")
+	peerHandoff, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		SenderType: store.SenderAgent,
+		SenderName: "斑斑",
+		AgentID:    "antigravity",
+		Channel:    store.ChannelPublic,
+		Status:     store.StatusComplete,
+		Content:    "只给人类看的过渡说明 HANDOFF_PROSE_MUST_STAY_LOCAL",
+		Action: &store.ActionIntent{
+			Action:  "handoff",
+			Targets: []string{member.ID},
+			Goal:    "@砚砚Pro 来自同伴的传球",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:          tp.ID,
+		SenderType:       store.SenderAgent,
+		SenderName:       member.DisplayName,
+		AgentID:          member.ID,
+		Channel:          store.ChannelPublic,
+		Status:           store.StatusError,
+		TriggerMessageID: peerHandoff.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.RetryAgent(ctx, tp.ID, member.ID); err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+	rows = read()
+	handoffReply := rows[len(rows)-1]
+	if handoffReply.Status != store.StatusComplete || handoffReply.TriggerMessageID != peerHandoff.ID || !strings.Contains(handoffReply.Content, "你好，收到：来自同伴的传球") {
+		t.Fatalf("agent handoff did not return to its source message: %+v", handoffReply)
+	}
+	finalTrace, err := os.ReadFile(filepath.Join(mockDir, "submissions.jsonl"))
+	if err != nil || string(finalTrace) != string(after)+"\"来自同伴的传球\"\n" || strings.Contains(string(finalTrace), "HANDOFF_PROSE_MUST_STAY_LOCAL") {
+		t.Fatalf("handoff should send only the explicit handoff goal: %v %q", err, finalTrace)
+	}
+	t.Logf("Air verified a review, two ordinary chat turns, a deduplicated retry, and an agent handoff through the installed plugin")
 }

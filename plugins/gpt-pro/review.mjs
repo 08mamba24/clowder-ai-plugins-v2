@@ -12,14 +12,7 @@ const chatReceiptPrefix = '<!-- air-pro-chat/1 ';
 const assistantTimeout = 5 * 60_000;
 const keyFor = (sourceId) => 'air-pro-v1:' + sourceId;
 
-function humanRequest(row) {
-  if (row.senderType !== 'user' || row.channel !== 'public' || row.status !== 'complete'
-      || row.eventMeta || row.scheduleMeta || row.attachments?.length || typeof row.content !== 'string') {
-    throw new Error('请由人类在原话题开头点名砚砚Pro，并发送纯文本');
-  }
-  const input = row.content.replaceAll('\r\n', '\n');
-  const prefix = input.match(mention);
-  const message = prefix && input.slice(prefix[0].length);
+function parseBody(message, source) {
   if (!message?.trim()) {
     throw new Error('请在消息开头点名砚砚Pro，后面写要发送的正文');
   }
@@ -28,12 +21,44 @@ function humanRequest(row) {
     if (!ack) throw new Error('请在 /pro-ack 后填写原消息 ID');
     return { ack: ack[1] };
   }
-  const source = { sourceId: row.id, key: keyFor(row.id) };
   if (!/^\/pro-review\b/i.test(message)) {
     if (Buffer.byteLength(message) > 24 * 1024) throw new Error('聊天正文超过 24 KiB');
     return { ...source, chat: true, material: message, hash: createHash('sha256').update(message).digest('hex') };
   }
   return readTicket(message, source);
+}
+
+function requestFromSource(row, agentId) {
+  const source = { sourceId: row.id, key: keyFor(row.id) };
+  if (row.channel !== 'public' || row.status !== 'complete' || row.eventMeta || row.scheduleMeta || row.attachments?.length) {
+    throw new Error('请由人类在原话题开头点名砚砚Pro，或由同伴通过 handoff 明确交接纯文本');
+  }
+  if (row.senderType === 'user') {
+    if (typeof row.content !== 'string') {
+      throw new Error('请由人类在原话题开头点名砚砚Pro，或由同伴通过 handoff 明确交接纯文本');
+    }
+    const input = row.content.replaceAll('\r\n', '\n');
+    const prefix = input.match(mention);
+    const message = prefix && input.slice(prefix[0].length);
+    return parseBody(message, source);
+  }
+  const action = row.action;
+  if (row.senderType === 'agent' && row.agentId && row.agentId !== agentId
+      && action && (action.action === 'handoff' || action.action === 'parallel')
+      && Array.isArray(action.targets) && action.targets.includes(agentId)) {
+    const dispatch = Array.isArray(action.dispatches)
+      ? action.dispatches.find((item) => item?.target === agentId)
+      : undefined;
+    const rawGoal = typeof dispatch?.goal === 'string' && dispatch.goal.trim() ? dispatch.goal : action.goal;
+    if (typeof rawGoal !== 'string') {
+      throw new Error('同伴 handoff 缺少可发送的纯文本目标');
+    }
+    const input = rawGoal.replaceAll('\r\n', '\n');
+    const prefix = input.match(mention);
+    const message = prefix ? input.slice(prefix[0].length) : input;
+    return parseBody(message, source);
+  }
+  throw new Error('请由人类在原话题开头点名砚砚Pro，或由同伴通过 handoff 明确交接纯文本');
 }
 
 function readTicket(message, source) {
@@ -102,11 +127,11 @@ async function waitForReturn(host, ticket, signal, timeoutMs, pollMs) {
 export async function runReview(env, signal, { timeoutMs = assistantTimeout, pollMs = 1500 } = {}) {
   const air = openAir(env);
   let { source, recent } = await air.readTurn(signal);
-  let ticket = humanRequest(source);
+  let ticket = requestFromSource(source, air.agentId);
   const ack = ticket.ack;
   if (ack) {
     ({ source, recent } = await air.readTurn(signal, ack));
-    ticket = humanRequest(source);
+    ticket = requestFromSource(source, air.agentId);
     if (ticket.ack) throw new Error('请确认原始聊天或终审消息的收件记录');
   }
   const bindingSettings = await air.readBinding(signal);

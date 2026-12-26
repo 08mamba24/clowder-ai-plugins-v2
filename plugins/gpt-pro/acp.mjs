@@ -27,7 +27,7 @@ input.on('line', async (line) => {
   const fail = (code, message) => send({ id, error: { code, message } });
   if (method === 'initialize' && params?.protocolVersion === 1) {
     initialized = true;
-    ok({ protocolVersion: 1, agentInfo: { name: 'gpt-pro', version: '0.3.0' }, agentCapabilities: { loadSession: true } });
+    ok({ protocolVersion: 1, agentInfo: { name: 'gpt-pro', version: '0.4.0' }, agentCapabilities: { loadSession: true } });
     return;
   }
   if (!initialized) return fail(-32600, 'ACP initialize required');

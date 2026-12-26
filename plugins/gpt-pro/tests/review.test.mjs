@@ -18,6 +18,9 @@ const agent = (id, triggerMessageId) => ({
   id, triggerMessageId, topicId, senderType: 'agent', channel: 'public', status: 'streaming', agentId,
 });
 const human = (id, content) => ({ id, content, topicId, senderType: 'user', channel: 'public', status: 'complete' });
+const peerHandoff = (id, fromAgentId, action, content = '只写给人类看的过渡文案 MUST_NOT_LEAVE') => ({
+  id, content, topicId, senderType: 'agent', agentId: fromAgentId, channel: 'public', status: 'complete', action,
+});
 
 test('the collection advertises the external ACP manifest', async () => {
   const local = (file) => readFile(new URL(file, import.meta.url), 'utf8').then(JSON.parse);
@@ -152,3 +155,82 @@ for (const [body, error, status] of [
     assert.equal((await readFile(root + '/submissions.jsonl', 'utf8')).trim().split('\n').length, 1);
   });
 }
+
+test('explicit public agent handoffs send only the targeted handoff goal and stay deduplicated', { skip: !legacy }, async (t) => {
+  const root = await mkdtemp('/tmp/pro-handoff-');
+  const mock = await startChromeFixture(legacy, root);
+  t.after(async () => {
+    await mock.stop();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const mentionHandoff = peerHandoff('handoff-mention', 'antigravity', {
+    action: 'handoff', targets: [agentId], goal: '@砚砚Pro 研讨 RoPE 微架构', thenNotify: 'antigravity',
+  });
+  const plainParallel = peerHandoff('handoff-parallel', 'codex', {
+    action: 'parallel',
+    targets: ['other-cat', agentId],
+    goal: '共享目标 NOT_USED',
+    dispatches: [
+      { target: 'other-cat', goal: '给其他猫的任务 OTHER_ONLY' },
+      { target: agentId, goal: '并发分工：请核对边界条件' },
+    ],
+  });
+  const untargeted = peerHandoff('handoff-untargeted', 'antigravity', undefined, '@砚砚Pro 正文点名不该触发');
+  const wrongTarget = peerHandoff('handoff-wrong-target', 'antigravity', {
+    action: 'handoff', targets: ['codex'], goal: '不是给 Pro 的',
+  });
+  const selfHandoff = peerHandoff('handoff-self', agentId, {
+    action: 'handoff', targets: [agentId], goal: '自触发不该发送',
+  });
+  const dmHandoff = {
+    ...peerHandoff('handoff-dm', 'antigravity', { action: 'handoff', targets: [agentId], goal: '私聊不该外发' }),
+    channel: 'dm',
+  };
+  const attachedHandoff = {
+    ...peerHandoff('handoff-att', 'antigravity', { action: 'handoff', targets: [agentId], goal: '带附件不该外发' }),
+    attachments: [{ name: 'a.txt' }],
+  };
+  const emptyGoalHandoff = peerHandoff('handoff-empty', 'antigravity', {
+    action: 'handoff', targets: [agentId], goal: '@砚砚Pro   ',
+  });
+  const badReviewHandoff = peerHandoff('handoff-bad-review', 'antigravity', {
+    action: 'handoff', targets: [agentId], goal: '/pro-review\nconversation: wrong-conv\npackage-sha256: ' + packageHash + '\n\nbody',
+  });
+
+  const messages = [
+    mentionHandoff, agent('turn-1', mentionHandoff.id),
+    plainParallel, agent('turn-2', plainParallel.id),
+    untargeted, agent('turn-untargeted', untargeted.id),
+    wrongTarget, agent('turn-wrong-target', wrongTarget.id),
+    selfHandoff, agent('turn-self', selfHandoff.id),
+    dmHandoff, agent('turn-dm', dmHandoff.id),
+    attachedHandoff, agent('turn-att', attachedHandoff.id),
+    emptyGoalHandoff, agent('turn-empty', emptyGoalHandoff.id),
+    badReviewHandoff, agent('turn-bad-review', badReviewHandoff.id),
+  ];
+  const makeEnv = await airFixture(t, messages);
+  const env = (id) => makeEnv(id, { CLOWDER_PRO_PAIRING_FILE: mock.pairingPath, CLOWDER_DATA_PATH: join(root, 'air.db') });
+
+  for (const id of ['turn-untargeted', 'turn-wrong-target', 'turn-self', 'turn-dm', 'turn-att']) {
+    await assert.rejects(runReview(env(id), signal, options), /handoff/);
+  }
+  await assert.rejects(runReview(env('turn-empty'), signal, options), /开头点名/);
+  await assert.rejects(runReview(env('turn-bad-review'), signal, options), /会话不符/);
+
+  const firstReply = await runReview(env('turn-1'), signal, options);
+  assert.match(firstReply, /^<!-- air-pro-chat\/1 handoff-mention /);
+  messages.find((row) => row.id === 'turn-1').status = 'complete';
+  messages.find((row) => row.id === 'turn-1').content = firstReply;
+
+  const secondReply = await runReview(env('turn-2'), signal, options);
+  assert.match(secondReply, /^<!-- air-pro-chat\/1 handoff-parallel /);
+  messages.find((row) => row.id === 'turn-2').status = 'complete';
+  messages.find((row) => row.id === 'turn-2').content = secondReply;
+
+  messages.push(agent('turn-1-retry', mentionHandoff.id));
+  assert.match(await runReview(env('turn-1-retry'), signal, options), /原聊天回复已归档/);
+
+  const outbound = (await readFile(root + '/submissions.jsonl', 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(outbound, ['研讨 RoPE 微架构', '并发分工：请核对边界条件']);
+});
