@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createConnection, createServer as createNetServer } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { validateManifest } from '../../../scripts/discover.mjs';
@@ -233,4 +234,69 @@ test('explicit public agent handoffs send only the targeted handoff goal and sta
 
   const outbound = (await readFile(root + '/submissions.jsonl', 'utf8')).trim().split('\n').map(JSON.parse);
   assert.deepEqual(outbound, ['研讨 RoPE 微架构', '并发分工：请核对边界条件']);
+});
+
+test('a dropped socket reply after Host commit replays without resending and writes back once', { skip: !legacy }, async (t) => {
+  const root = await mkdtemp('/tmp/pro-drop-');
+  const mock = await startChromeFixture(legacy, root);
+  const original = JSON.parse(await readFile(mock.pairingPath, 'utf8'));
+  const proxySocket = join(root, 'drop-once.sock');
+  const proxyPairing = join(root, 'drop-once-pairing.json');
+  let droppedFirstAppend = false;
+
+  const proxy = createNetServer({ allowHalfOpen: false }, (client) => {
+    const upstream = createConnection(original.socketPath);
+    let requestBuf = '';
+    let isAppend = false;
+    client.on('data', (chunk) => {
+      requestBuf += chunk.toString('utf8');
+      if (requestBuf.includes('"kind":"append_message"')) isAppend = true;
+      upstream.write(chunk);
+    });
+    let responseBuf = '';
+    upstream.on('data', (chunk) => {
+      responseBuf += chunk.toString('utf8');
+      if (isAppend && !droppedFirstAppend && responseBuf.includes('\n')) {
+        droppedFirstAppend = true;
+        client.destroy();
+        upstream.destroy();
+        return;
+      }
+      client.write(chunk);
+    });
+    client.on('error', () => upstream.destroy());
+    upstream.on('error', () => client.destroy());
+    upstream.on('end', () => client.end());
+  });
+  await new Promise((resolve) => proxy.listen(proxySocket, resolve));
+  const { chmod } = await import('node:fs/promises');
+  await chmod(proxySocket, 0o600);
+  await writeFile(proxyPairing, JSON.stringify({ ...original, socketPath: proxySocket }), { mode: 0o600 });
+  t.after(async () => {
+    await new Promise((resolve) => proxy.close(resolve));
+    await mock.stop();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const src = peerHandoff('handoff-drop-once', 'antigravity', {
+    action: 'handoff', targets: [agentId], goal: '测试回执丢失后幂等重放',
+  });
+  const messages = [src, agent('turn-drop-1', src.id)];
+  const makeEnv = await airFixture(t, messages);
+  const env = (id, pairingFile) => makeEnv(id, { CLOWDER_PRO_PAIRING_FILE: pairingFile, CLOWDER_DATA_PATH: join(root, 'air.db') });
+
+  await assert.rejects(runReview(env('turn-drop-1', proxyPairing), signal, options), /回执未知|未建立连接/);
+  assert.equal(droppedFirstAppend, true);
+
+  messages.push(agent('turn-drop-2', src.id));
+  const recovered = await runReview(env('turn-drop-2', mock.pairingPath), signal, options);
+  assert.match(recovered, /^<!-- air-pro-chat\/1 handoff-drop-once /);
+  messages.find((row) => row.id === 'turn-drop-2').status = 'complete';
+  messages.find((row) => row.id === 'turn-drop-2').content = recovered;
+
+  messages.push(agent('turn-drop-3', src.id));
+  assert.match(await runReview(env('turn-drop-3', mock.pairingPath), signal, options), /原聊天回复已归档/);
+
+  const outbound = (await readFile(root + '/submissions.jsonl', 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(outbound, ['测试回执丢失后幂等重放']);
 });
