@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "gpt-pro",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "name": "砚砚Pro",
-  "description": "通过已授权的 Personal Chrome 会话接收人工终审票。",
+  "description": "通过已授权的 Personal Chrome 会话和砚砚Pro 聊天或发审。",
   "kind": "cli-harness",
   "binary": { "name": "node", "skipVersionProbe": true },
   "runtime": { "protocol": "acp" },

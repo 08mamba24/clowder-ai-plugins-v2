@@ -69,6 +69,7 @@ export async function startChromeFixture(legacy, root) {
         }
         const hostMessageId = 'fixture-user-' + sent;
         const binding = request.text.split('\n')[1];
+        const review = binding?.startsWith('AIR-PRO/1 ');
         // Wait for the actual native Host to commit its page receipt before observing the final.
         void (async () => {
           for (let attempt = 0; attempt < 100; attempt++) {
@@ -79,7 +80,7 @@ export async function startChromeFixture(legacy, root) {
               onContent({
                 ...echo, requestId: 'fixture-final-' + hostMessageId, kind: 'assistant_final_observed',
                 conversationId: conversation, hostMessageId, assistantMessageId: 'fixture-assistant-' + hostMessageId,
-                content: content + '\n通过。模拟算式核对无误。',
+                content: review ? content + '\n通过。模拟算式核对无误。' : '你好，收到：' + request.text,
               }, {}, () => {});
               return;
             }

@@ -19,7 +19,7 @@
       "id": "gpt-pro",
       "path": "plugins/gpt-pro",
       "name": "砚砚Pro",
-      "description": "通过已授权的 Personal Chrome 会话接收人工终审票。"
+      "description": "通过已授权的 Personal Chrome 会话和砚砚Pro 聊天或发审。"
     },
     {
       "id": "quick-phrases",

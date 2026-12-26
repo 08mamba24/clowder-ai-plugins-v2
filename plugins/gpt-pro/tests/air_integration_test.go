@@ -88,10 +88,11 @@ func TestGptProExternalACP(t *testing.T) {
 	doJSON(t, srv.Handler(), http.MethodPut, settingsRoute, settings, http.StatusBadRequest, nil, withLocal)
 	settings.Values["conversationUrl"] = "https://chatgpt.com/c/fixture-pro-review"
 	doJSON(t, srv.Handler(), http.MethodPut, settingsRoute, settings, http.StatusOK, nil, withLocal)
+	postJSON(t, srv.Handler(), "/api/v1/plugins/install", plugins.InstallRequest{Source: plugin}, http.StatusOK, nil, withLocal)
 	var snapshot plugins.SettingsSnapshot
 	getJSON(t, srv.Handler(), settingsRoute, &snapshot, withLocal)
 	if !snapshot.Configured || snapshot.Values["conversationUrl"] != settings.Values["conversationUrl"] {
-		t.Fatalf("plugin settings were not saved: %+v", snapshot)
+		t.Fatalf("plugin reinstall did not retain settings: %+v", snapshot)
 	}
 	var member store.Agent
 	postJSON(t, srv.Handler(), "/api/v1/agents", store.Agent{
@@ -170,16 +171,46 @@ func TestGptProExternalACP(t *testing.T) {
 		t.Fatalf("post-commit ACK not recorded in fixture ledger: %v %s", err, ledger)
 	}
 	postJSON(t, srv.Handler(), path+"/messages", map[string]string{
-		"content": "@砚砚Pro 普通点名不发审",
+		"content": "只在 Air 说，未显式点名",
 	}, http.StatusCreated, nil)
 	eng.Wait()
 	rows = read()
-	if last := rows[len(rows)-1]; last.Status != store.StatusError || !strings.Contains(last.ErrorText, "票面") {
-		t.Fatalf("ordinary prompt should fail before sending: %+v", last)
+	if last := rows[len(rows)-1]; last.Status != store.StatusError || !strings.Contains(last.ErrorText, "开头点名") {
+		t.Fatalf("implicit routing should stop before sending: %+v", last)
+	}
+	var chat engine.PostResult
+	postJSON(t, srv.Handler(), path+"/messages", map[string]string{
+		"content": "@砚砚Pro hi",
+	}, http.StatusCreated, &chat)
+	eng.Wait()
+	rows = read()
+	chatReply := rows[len(rows)-1]
+	if chatReply.Status != store.StatusComplete || chatReply.TriggerMessageID != chat.Message.ID || !strings.Contains(chatReply.Content, "你好，收到：hi") {
+		t.Fatalf("explicit chat did not return to its Air message: %+v", chatReply)
+	}
+	postJSON(t, srv.Handler(), path+"/messages", map[string]string{
+		"content": "@砚砚Pro 继续聊",
+	}, http.StatusCreated, nil)
+	eng.Wait()
+	rows = read()
+	if last := rows[len(rows)-1]; last.Status != store.StatusComplete || !strings.Contains(last.Content, "你好，收到：继续聊") {
+		t.Fatalf("follow-up chat did not complete: %+v", last)
+	}
+	if err := eng.RetryAgent(ctx, tp.ID, member.ID); err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+	rows = read()
+	if last := rows[len(rows)-1]; last.Status != store.StatusComplete || !strings.Contains(last.Content, "原聊天回复已归档") {
+		t.Fatalf("retry should recover the stored chat reply: %+v", last)
 	}
 	after, err := os.ReadFile(filepath.Join(mockDir, "submissions.jsonl"))
-	if err != nil || string(after) != string(trace) {
-		t.Fatalf("ordinary prompt changed the outbound fixture trace: %v", err)
+	if err != nil || string(after) != string(trace)+"\"hi\"\n\"继续聊\"\n" {
+		t.Fatalf("chat should send each explicit human body once without other Air context: %v %q", err, after)
 	}
-	t.Logf("Air hot-installed and configured the plugin, then verified one final with trigger %s, package %s, one browser submission, and durable ACK", posted.Message.ID, hash)
+	ledger, err = os.ReadFile(filepath.Join(mockDir, "delivery-ledger.json"))
+	if err != nil || strings.Count(string(ledger), "assistantReturnAckedAt") != 3 || strings.Contains(string(ledger), `"assistantReturn":`) {
+		t.Fatalf("expected post-commit ACKs for the review and both chat replies: %v %s", err, ledger)
+	}
+	t.Logf("Air verified a review plus two ordinary chat turns and a deduplicated retry through the installed plugin")
 }

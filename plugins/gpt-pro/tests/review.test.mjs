@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { validateManifest } from '../../../scripts/discover.mjs';
+import { pinChatDelivery } from '../chat-delivery.mjs';
 import { runReview } from '../review.mjs';
 import { conversation, material, packageHash, startChromeFixture, ticket } from './chrome-fixture.mjs';
 
@@ -24,6 +26,17 @@ test('the collection advertises the external ACP manifest', async () => {
   assert.equal(manifest.kind, 'cli-harness');
   assert.equal(manifest.hasHook, true);
   assert.equal(collection.plugins.find((item) => item.id === manifest.id).path, 'plugins/gpt-pro');
+});
+
+test('an original chat stays pinned when its conversation setting changes', async (t) => {
+  const root = await mkdtemp('/tmp/pro-route-');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dataPath = join(root, 'air.db');
+  const original = { sourceId, hash: packageHash };
+  await pinChatDelivery(dataPath, topicId, original, conversation);
+  await pinChatDelivery(dataPath, topicId, original, conversation);
+  await assert.rejects(pinChatDelivery(dataPath, topicId, original, 'other-chat'), /已关联其他聊天/);
+  await assert.rejects(pinChatDelivery(dataPath, topicId, { ...original, hash: 'f'.repeat(64) }, conversation), /已关联其他聊天/);
 });
 
 async function airFixture(t, messages) {
@@ -64,7 +77,7 @@ test('only an explicit public human ticket in the bound conversation reaches the
   await assert.rejects(runReview(env, signal), /人类.*纯文本/);
   source.senderType = 'user';
   source.content = '普通点名 @gpt-pro';
-  await assert.rejects(runReview(env, signal), /票面/);
+  await assert.rejects(runReview(env, signal), /开头点名/);
 });
 
 test('the legacy Host and worker support replay, causal return, and post-commit ACK without a legacy API', { skip: !legacy }, async (t) => {

@@ -13,7 +13,7 @@ External CLI harnesses and standalone extensions for [Clowder AI](https://github
 |---|---|---|---|
 | **[CodeArts](plugins/codearts)** | `codearts` | ACP Bridge (`codearts serve`) | 接入 CodeArts 协作成员 |
 | **iCode** | `icode` | ACP (`icode acp --approval bypass`) | 接入 iCode 协作成员 |
-| [砚砚Pro](plugins/gpt-pro) | `gpt-pro` | ACP · Personal Chrome Host | 接收显式人工终审票 |
+| [砚砚Pro](plugins/gpt-pro) | `gpt-pro` | ACP · Personal Chrome Host | 支持聊天和人工终审 |
 | [快捷用语](plugins/quick-phrases) | `quick-phrases` | Manifest v2 · composer_toolbar | 按分类管理和搜索常用语，插入当前草稿 |
 | [GenOffice](plugins/genoffice) | `genoffice` | Manifest v2 · content provider | 离线阅读 Word、PowerPoint 和 Excel，另存带修订的 DOCX 副本 |
 | **[华为云](plugins/hcloud)** | `hcloud` | Manifest v2 · lifecycle + skill | 管理华为云资源 |

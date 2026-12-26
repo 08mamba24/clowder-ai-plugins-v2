@@ -1,10 +1,12 @@
-# 砚砚Pro 本地终审
+# 砚砚Pro 本地聊天与终审
 
 `gpt-pro` 是 Clowder Air 外部 ACP 成员。它通过 Unix socket 复用旧版 Personal Chrome Host v2 的投递、收件和确认接口。旧猫咖网页、旧 API 和公网回调均可离线。当前支持 macOS 和 Linux，需要 Node.js 22 与已安装的 Personal Chrome Host。
 
-## 票面和回执
+## 聊天和发审
 
 在 Air「设置 → 插件」点击「添加」，从本地 `plugins/gpt-pro` 目录安装。打开砚砚Pro 插件设置，填写已授权的 ChatGPT 聊天地址和原 Personal Chrome Host 的 `pairing.json` 绝对路径，点击「保存并应用」。在「成员」中新建一个使用砚砚Pro 的成员。插件会绑定实例中唯一使用该运行方式的成员，保存设置后即可发送终审票。
+
+在 Air 话题发送 `@砚砚Pro hi` 就能聊天。插件发送当条文本正文，ChatGPT 的回复回到同一 Air 话题。下一次聊天时会确认上一条已写入 Air 的回复。普通聊天的原消息重试沿用同一个投递键。首次发送前会保存原消息与绑定的关系，切换聊天地址后重试旧消息会暂停并提示核对。未明确点名、附件和自动回合停在 Air。
 
 待发材料由人类在原话题用以下格式确认。会话 ID 必须与设置里的聊天地址一致。旧的隔离验收入口仍可用 `CLOWDER_PRO_AGENT_ID`、`CLOWDER_PRO_CONVERSATION_ID` 和 `CLOWDER_PRO_PAIRING_FILE` 启动。
 
@@ -51,7 +53,7 @@ TMPDIR=/tmp go test -overlay .pro-test-overlay.json ./internal/server -run '^Tes
 2026-12-26 本机模拟验收中，插件和目录发现测试共 6 项通过，Air 从本地目录安装插件的端到端测试连续 3 次通过。
 
 - 旧服务 3003 和 3004 无监听时，Air 成功调用外部 ACP，并经旧辅助进程和扩展 worker 获得模拟页面消息 ID 及裁决。Air 的 SQLite 回读记录同一个原消息 ID 与完整包哈希。
-- 普通点名、非人工消息、未授权成员和错会话均停止在提交之前。只出现于 Air 历史的负控标记未出现在浏览器提交记录。
+- 未显式点名、非人工消息、未授权成员和错会话均停止在提交之前。只出现于 Air 历史的负控标记未出现在浏览器提交记录。
 - 缺少页面消息 ID 时无法确认送达。错包哈希与其他来源的回帖不会进入当前 Air 回合，也不会被确认收件。
 - 同一票的重试复用原 Host 投递。Air 完成原回帖落库后，再重试只会确认收件。旧辅助进程账本显示该票仅提交一次、原话题仅有一条完整裁决，确认时间已落盘。
 

@@ -54,6 +54,7 @@ export function openAir(env) {
 
   return {
     agentId,
+    topicId,
     messageId,
     async readBinding(signal) {
       if (env.CLOWDER_PRO_AGENT_ID) {
