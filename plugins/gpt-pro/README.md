@@ -1,0 +1,56 @@
+# 砚砚Pro 本地终审
+
+`gpt-pro` 是 Clowder Air 外部 ACP 成员。它通过 Unix socket 复用旧版 Personal Chrome Host v2 的投递、收件和确认接口。旧猫咖网页、旧 API 和公网回调均可离线。当前支持 macOS 和 Linux，需要 Node.js 22 与已安装的 Personal Chrome Host。
+
+## 票面和回执
+
+由操作者为这一个成员指定 `CLOWDER_PRO_AGENT_ID`、唯一允许的 `CLOWDER_PRO_CONVERSATION_ID` 以及原有私有配对记录的绝对路径 `CLOWDER_PRO_PAIRING_FILE`。在 Chrome 对指定对话授权后，待发材料由人类在原话题用以下格式确认。会话 ID 必须与操作者指定的值一致。
+
+```text
+@gpt-pro /pro-review
+conversation: fixture-pro-review
+package-sha256: 75c3a34103b5e3a9acfa128bb969ce53bd72590c880144ca151a39050bdec6ad
+
+离线模拟票：核对 2 + 2 = 4。
+```
+
+插件从 Air 回读当前回合绑定的原始人工消息，只发送票内正文、原消息 ID、声明的候选包哈希和固定回执指令。首版使用纯文本，包哈希由审阅人事先核对并填写。附件、话题历史和系统提示不进入浏览器桥。
+
+Personal Chrome Host 的回执必须带有匹配的请求、幂等键、版本和页面消息 ID。终审回复还要匹配 Host 的会话与原消息，并在首行原样返回票的绑定标识。通过校验后，Air 把裁决保存为原话题里关联原消息的一条成员回帖。Host 收件记录保留到 Air 已提交该回帖。随后可在原话题发 `@gpt-pro /pro-ack <原消息ID>` 确认收件。Air 的「重试」仍指向原票时也可完成确认，并沿用原回帖。
+
+超时或回执不明时重试原消息，沿用 Host 幂等键。重新发送一张票会产生新的 Air 消息 ID。回帖绑定失败的票保留在 Host 供核对。
+
+## 复核
+
+环境使用 Air 源码 `5e14e9189d1f3e1f6b23d968ea40ffb29dce659f` 和旧版 Host 源码 `1acc46fdce30534bb5c145c3ce966d8654be1f14` 下的 `plugins/personal-chrome-companion`。测试启动隔离的 HTTP 测试服务器、临时 SQLite、旧版 Native Messaging 辅助进程和原版扩展 service worker。Chrome 页面端口只处理模拟票，扩展与辅助进程之间走真实的 Native Messaging 帧。
+
+从本插件仓库根目录运行以下命令。把两个路径变量指向自己的旧版源码和独立的 Air 测试工作树，Air 工作树须是上述提交。
+
+```sh
+export CLOWDER_PRO_PLUGIN_SOURCE="$PWD/plugins/gpt-pro"
+export CLOWDER_PRO_LEGACY_SOURCE=/path/to/legacy/plugins/personal-chrome-companion
+node --test plugins/gpt-pro/tests/*.test.mjs
+
+export CLOWDER_PRO_AIR_TEST_TREE=/path/to/isolated/air-worktree
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+air = Path(os.environ["CLOWDER_PRO_AIR_TEST_TREE"]).resolve()
+plugin = Path(os.environ["CLOWDER_PRO_PLUGIN_SOURCE"]).resolve()
+mapping = {str(air / "internal/server/gpt_pro_test.go"): str(plugin / "tests/air_integration_test.go")}
+(air / ".pro-test-overlay.json").write_text(json.dumps({"Replace": mapping}), encoding="utf-8")
+PY
+cd "$CLOWDER_PRO_AIR_TEST_TREE"
+TMPDIR=/tmp go test -overlay .pro-test-overlay.json ./internal/server -run '^TestGptProExternalACP$' -count=1 -timeout 45s -v
+```
+
+2026-12-26 本机模拟验收中，插件和目录发现测试共 6 项通过，Air 从本地目录安装插件的端到端测试连续 3 次通过。
+
+- 旧服务 3003 和 3004 无监听时，Air 成功调用外部 ACP，并经旧辅助进程和扩展 worker 获得模拟页面消息 ID 及裁决。Air 的 SQLite 回读记录同一个原消息 ID 与完整包哈希。
+- 普通点名、非人工消息、未授权成员和错会话均停止在提交之前。只出现于 Air 历史的负控标记未出现在浏览器提交记录。
+- 缺少页面消息 ID 时无法确认送达。错包哈希与其他来源的回帖不会进入当前 Air 回合，也不会被确认收件。
+- 同一票的重试复用原 Host 投递。Air 完成原回帖落库后，再重试只会确认收件。旧辅助进程账本显示该票仅提交一次、原话题仅有一条完整裁决，确认时间已落盘。
+
+真实验收还需由操作者确认一个准确的 Pro 会话、授权 Air 使用配对记录，并批准发送一张无敏感测试票。届时需在已登录的 Chrome 页面和 Air 分别回读真实的用户消息 ID、助手消息 ID、原消息及包哈希，并复验重复点击和确认收件。
