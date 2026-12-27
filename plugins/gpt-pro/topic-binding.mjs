@@ -20,6 +20,17 @@ const corruptedCode = 'BINDING_CORRUPTED';
 
 const isoTimestamp = (value) => typeof value === 'string' && value.length > 0
   && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+const unsafeTitle = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u;
+const placeholderTitle = /^(chatgpt|new chat|新聊天)$/iu;
+
+// Same rules as the legacy safeConversationTitle: control characters or
+// bidirectional overrides discard the whole title, whitespace collapses, and
+// placeholder names never become display titles.
+function safeTitle(value) {
+  if (typeof value !== 'string' || value.length > 160 || unsafeTitle.test(value)) return undefined;
+  const title = value.trim().replace(/\s+/g, ' ');
+  return title && !placeholderTitle.test(title) ? title : undefined;
+}
 
 function corrupted() {
   return Object.assign(new Error(corruptedMessage), { code: corruptedCode });
@@ -176,7 +187,8 @@ async function readTitleCache(authorizationPath) {
     for (const item of value.titles) {
       if (item && typeof item.conversationId === 'string' && conversationPattern.test(item.conversationId)
           && isoTimestamp(item.authorizedAt) && typeof item.displayTitle === 'string') {
-        titles.set(item.conversationId + '\u0000' + item.authorizedAt, item.displayTitle.slice(0, 160));
+        const title = safeTitle(item.displayTitle);
+        if (title) titles.set(item.conversationId + '\u0000' + item.authorizedAt, title);
       }
     }
   } catch {

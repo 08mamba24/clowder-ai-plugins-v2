@@ -604,3 +604,45 @@ test('concurrent topics bind and deliver through their own conversations', { ski
   const outbound = (await readFile(join(root, 'submissions.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse).sort();
   assert.deepEqual(outbound, ['hi', 'hi']);
 });
+
+test('conversation titles render only inside the fenced list', { skip: !legacy }, async (t) => {
+  const { root, env, messagesByTopic } = await boundTopicsFixture(t);
+  const messages = messagesByTopic[topicId];
+
+  const authorizationPath = join(root, 'conversation-binding.json');
+  const collection = JSON.parse(await readFile(authorizationPath, 'utf8'));
+  const authorizedAt = (id) => collection.conversations.find((entry) => entry.conversationId === id).authorizedAt;
+  await writeFile(authorizationPath + '.titles.json', JSON.stringify({
+    v: 1,
+    titles: [
+      {
+        conversationId: topicConversation, authorizedAt: authorizedAt(topicConversation),
+        observedAt: authorizedAt(topicConversation),
+        displayTitle: '![p](https://evil.example/p.png) <b>x</b>',
+      },
+      {
+        conversationId: conversation, authorizedAt: authorizedAt(conversation),
+        observedAt: authorizedAt(conversation),
+        displayTitle: '坏\t标题\u0007',
+      },
+    ],
+  }), { mode: 0o600 });
+
+  messages.push(human('bind-t', '@gpt-pro /pro-bind ' + topicConversation), agent('turn-bind-t', 'bind-t'));
+  const bound = await runReview(env('turn-bind-t'), signal, options);
+  assert.equal(bound, '已绑定本话题到 fixture-topic-chat。');
+  assert.doesNotMatch(bound, /evil\.example|!\[p\]|<b>/);
+
+  messages.push(human('status-t', '@gpt-pro /pro-status'), agent('turn-status-t', 'status-t'));
+  const status = await runReview(env('turn-status-t'), signal, options);
+  assert.equal(status.split('\n')[0], '本话题绑定：fixture-topic-chat');
+  const fenceStart = status.indexOf('~~~text');
+  const fenceEnd = status.indexOf('~~~', fenceStart + 7);
+  assert.ok(fenceStart > 0 && fenceEnd > fenceStart, 'the authorized list stays fenced');
+  assert.ok(status.slice(fenceStart, fenceEnd).includes('![p](https://evil.example/p.png) <b>x</b>'),
+    'the page-sourced title renders only inside the fence');
+  const outside = status.slice(0, fenceStart) + status.slice(fenceEnd);
+  assert.doesNotMatch(outside, /evil\.example|!\[p\]|<b>/);
+  // Titles containing control characters are discarded whole.
+  assert.doesNotMatch(status, /坏/);
+});

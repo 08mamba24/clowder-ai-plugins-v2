@@ -152,10 +152,6 @@ async function waitForReturn(host, ticket, signal, timeoutMs, pollMs) {
   return null;
 }
 
-function titleSuffix(entry) {
-  return entry?.title ? '（' + entry.title + '）' : '';
-}
-
 function requireTopicDataPath(env) {
   if (!isAbsolute(env.CLOWDER_DATA_PATH ?? '')) throw new Error('Air 缺少可保存话题绑定的数据目录');
   return env.CLOWDER_DATA_PATH;
@@ -182,16 +178,16 @@ async function runCommand(env, air, ticket, signal) {
       throw new Error('本话题已绑定会话 ' + existing.conversationId + '。换绑请先发 @砚砚Pro /pro-unbind。');
     }
     await writeTopicBinding(dataPath, air.topicId, conversationId);
+    // Browser-sourced titles stay inside the fenced list below; the reply line
+    // itself must never carry page text outside literal().
     return existing
       ? '本话题已绑定该聊天，无需重复绑定。'
-      : '已绑定本话题到 ' + conversationId
-        + titleSuffix(conversations.find((entry) => entry.conversationId === conversationId)) + '。';
+      : '已绑定本话题到 ' + conversationId + '。';
   }
   const record = await readTopicBinding(dataPath, air.topicId);
   const lines = [];
   if (record) {
-    lines.push('本话题绑定：' + record.conversationId
-      + titleSuffix(conversations.find((entry) => entry.conversationId === record.conversationId)));
+    lines.push('本话题绑定：' + record.conversationId);
   } else {
     lines.push('本话题：未绑定（当前策略：'
       + (bindingSettings.unboundPolicy === 'block' ? '未绑定停发' : '回退到全局默认聊天') + '）');
