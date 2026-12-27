@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "gpt-pro",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "name": "砚砚Pro",
   "description": "通过已授权的 Personal Chrome 会话和砚砚Pro 聊天或发审。",
   "kind": "cli-harness",
@@ -11,11 +11,22 @@
   "settings": [
     {
       "key": "conversationUrl",
-      "label": "已授权的 ChatGPT 聊天地址",
+      "label": "全局默认的 ChatGPT 聊天地址",
       "type": "text",
       "required": true,
       "placeholder": "https://chatgpt.com/c/…",
       "monospace": true
+    },
+    {
+      "key": "unboundPolicy",
+      "label": "未绑定话题的处理",
+      "type": "select",
+      "default": "global",
+      "options": [
+        { "value": "global", "label": "回退到全局默认聊天（保持 v0.4 行为）" },
+        { "value": "block", "label": "停发并提示先绑定" }
+      ],
+      "description": "未 /pro-bind 的话题发送砚砚Pro 时的路由策略。"
     },
     {
       "key": "pairingFile",

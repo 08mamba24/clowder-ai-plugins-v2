@@ -20,7 +20,11 @@ export function parseBindingSettings(values) {
   if (typeof pairingFile !== 'string' || !isAbsolute(pairingFile) || pairingFile.includes('\0')) {
     throw new Error('请填写本机配对记录的绝对路径');
   }
-  return { conversationId, pairingFile };
+  const unboundPolicy = values?.unboundPolicy;
+  if (unboundPolicy !== undefined && unboundPolicy !== '' && unboundPolicy !== 'global' && unboundPolicy !== 'block') {
+    throw new Error('未绑定话题的处理方式无效');
+  }
+  return { conversationId, pairingFile, unboundPolicy: unboundPolicy === 'block' ? 'block' : 'global' };
 }
 
 export function openAir(env) {
@@ -58,7 +62,12 @@ export function openAir(env) {
     messageId,
     async readBinding(signal) {
       if (env.CLOWDER_PRO_AGENT_ID) {
-        return { conversationId: env.CLOWDER_PRO_CONVERSATION_ID, pairingFile: env.CLOWDER_PRO_PAIRING_FILE };
+        // The isolated acceptance entry point keeps its own global binding.
+        return {
+          conversationId: env.CLOWDER_PRO_CONVERSATION_ID,
+          pairingFile: env.CLOWDER_PRO_PAIRING_FILE,
+          unboundPolicy: 'global',
+        };
       }
       const settings = await get('/api/v1/plugins/' + pluginId + '/settings', signal);
       if (settings?.pluginId !== pluginId || settings.configured !== true) {
