@@ -26,7 +26,8 @@ description: |
    ```
 
    原因：`/pro-status` 不连 Chrome、不向 ChatGPT 发任何内容，回帖里有三样关键信息——本话题是否已绑定、未绑定策略（回退全局 / 停发）、全部已授权会话（带标题）。探测现状只用它；`@砚砚Pro hi` 之类是真实消息，会真的发进会话。
-   插件只认两种来源：人类在消息开头点名 `@砚砚Pro`，或同伴**显式 handoff**。正文里的 @ 不会触发；私聊、带附件的交接也不会发。
+   插件只认两种来源：人类在消息开头点名 `@砚砚Pro`，或同伴在**公开回合**里的**显式 handoff**。正文里的 @ 不会触发；私聊、带附件的交接也不会发。
+   特别注意：在私聊回合（回复「[同伴私聊]」的那个回合）里执行 `clowder handoff … gpt-pro …`，Air 会接受并排队派发，但源消息留在私聊里，砚砚Pro 只读公开时间线、核对不到源消息，必然报 `无法在 Air 话题里核对这张原始终审票`。要传给砚砚Pro 的 handoff 必须在公开回合里发；私聊里对齐完，回到公开回合再交。
 
 2. 按情况执行（成员 ID 以 adapter 为 `gpt-pro` 的那个成员为准，本机是 `gpt-pro`）：
 
@@ -64,6 +65,7 @@ description: |
 | `本话题绑定的聊天 <ID> 已不在 Chrome 授权列表` | 该会话在 Chrome 侧被取消授权：`/pro-unbind` 后重新绑 |
 | `本话题的砚砚Pro 绑定记录损坏` | 绑定文件被改动过：`/pro-unbind` 后重新 `/pro-bind` |
 | `请由人类在原话题开头点名砚砚Pro，或由同伴通过 handoff 明确交接纯文本` | 来源不合规：没在开头点名、走了私聊、带了附件 |
+| `无法在 Air 话题里核对这张原始终审票` | 触发这轮的交接来自私聊回合（服务日志能看到 `handoff.queue … channel=dm`），源消息不在公开时间线：在公开回合里重新 handoff 砚砚Pro。与终审票本身无关 |
 | `Personal Chrome 未确认送达（BOUND_TAB_NOT_FOUND / AMBIGUOUS_BOUND_TABS）` | 该会话的 Chrome 标签页被关了 / 开了两个：保持恰好一个 |
 | `Personal Chrome 未确认送达（HOST_MESSAGE_NOT_OBSERVED）` | 页面气泡没匹配上，诊断已留在 Host 账本：带上源消息 ID 交给维护者 |
 | `Personal Chrome 未确认送达（STALE_HELPER）` | Native Host 进程还是旧版：请人类在 `chrome://extensions` 重新加载扩展并刷新 ChatGPT 标签页 |
