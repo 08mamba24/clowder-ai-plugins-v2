@@ -89,6 +89,19 @@ export function openAir(env) {
       const recent = [];
       let before = 0;
       let turn;
+      // The outcome stays fail-closed; only the reason becomes specific, because
+      // a handoff dispatched from a private thread, an interrupted turn and a
+      // non-public turn each need a different fix from the caller.
+      const settleTurn = (source, missingSourceMessage) => {
+        if (turn.senderType !== 'agent' || turn.agentId !== agentId || turn.channel !== 'public') {
+          throw new Error('本轮砚砚Pro 回合不是公开的成员回合，不外发。');
+        }
+        if (turn.status !== 'streaming') {
+          throw new Error('本轮砚砚Pro 回合状态是 ' + String(turn.status ?? '未知') + '，不是进行中；请在 Air 重试原消息。');
+        }
+        if (!source) throw new Error(missingSourceMessage);
+        return { source, recent };
+      };
       for (let page = 0; page < 20; page++) {
         const { messages, hasMore, oldestSeq } = await get(path + '/messages?compact=1&limit=50&beforeSeq=' + before, signal);
         if (!Array.isArray(messages) || messages.some((row) => row.topicId !== topicId)) break;
@@ -96,14 +109,16 @@ export function openAir(env) {
         turn ??= messages.find((row) => row.id === messageId);
         const sourceId = ackSource ?? turn?.triggerMessageId;
         const source = sourceId && recent.find((row) => row.id === sourceId);
-        if (turn && source) {
-          if (turn.senderType !== 'agent' || turn.agentId !== agentId || turn.channel !== 'public' || turn.status !== 'streaming') break;
-          return { source, recent };
-        }
+        if (turn && source) return settleTurn(source);
         if (!hasMore || !Number.isSafeInteger(oldestSeq) || oldestSeq <= 0 || (before && oldestSeq >= before)) break;
         before = oldestSeq;
       }
-      throw new Error('无法在 Air 话题里核对这张原始终审票');
+      if (turn) {
+        return settleTurn(undefined, ackSource
+          ? '要确认的原消息 ' + ackSource + ' 不在话题最近的公开消息里，无法核对；请在 Air 重试那条原消息来完成确认。'
+          : '触发本轮砚砚Pro 的消息不在话题的公开消息里：多半是交接在私聊回合里发出（Air 会排队派发，但源消息留在私聊），或是在重试很久以前的回合。请在公开回合重新点名或 handoff 砚砚Pro；要续聊请新发一条消息。');
+      }
+      throw new Error('在本话题最近的公开消息里找不到本轮砚砚Pro 的回合，请在 Air 重试原消息。');
     },
   };
 }

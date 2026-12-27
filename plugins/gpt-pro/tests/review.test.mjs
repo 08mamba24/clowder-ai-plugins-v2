@@ -100,6 +100,41 @@ test('only an explicit public human ticket in the bound conversation reaches the
   await assert.rejects(runReview(env, signal), /开头点名/);
 });
 
+test('an unreadable turn fails closed with the specific reason instead of a generic ticket error', async (t) => {
+  // No pairing file or data directory here: any path that got past readTurn
+  // would stop later with a different message, so the matched texts prove each
+  // case stopped inside readTurn.
+  const messages = [];
+  const makeEnv = await airFixture(t, messages);
+  const set = (...rows) => { messages.length = 0; messages.push(...rows); };
+  const env = makeEnv('turn');
+
+  // Air dispatched a handoff queued from a private thread: the public timeline
+  // holds the turn but never its trigger row.
+  set(agent('turn', 'private-handoff'));
+  await assert.rejects(runReview(env, signal), /私聊回合/);
+  await assert.rejects(runReview(env, signal), (error) => !/终审票/.test(error.message));
+
+  set(human('src', '@gpt-pro hi'), { ...agent('turn', 'src'), status: 'interrupted' });
+  await assert.rejects(runReview(env, signal), /回合状态是 interrupted/);
+
+  set(human('src', '@gpt-pro hi'), { ...agent('turn', 'src'), status: undefined });
+  await assert.rejects(runReview(env, signal), /回合状态是 未知/);
+
+  set(human('src', '@gpt-pro hi'), { ...agent('turn', 'src'), channel: 'dm' });
+  await assert.rejects(runReview(env, signal), /不是公开的成员回合/);
+
+  set(human('src', '@gpt-pro hi'), agent('other-turn', 'src'));
+  await assert.rejects(runReview(env, signal), /找不到本轮砚砚Pro 的回合/);
+
+  set(human('ack', '@gpt-pro /pro-ack missing-source'), agent('turn', 'ack'));
+  await assert.rejects(runReview(env, signal), /要确认的原消息 missing-source/);
+
+  // Control: a readable public turn gets past readTurn and only stops later, at the missing data directory.
+  set(human('src', '@gpt-pro hi'), agent('turn', 'src'));
+  await assert.rejects(runReview(env, signal), /缺少可保存聊天投递记录的数据目录/);
+});
+
 test('the legacy Host and worker support replay, causal return, and post-commit ACK without a legacy API', { skip: !legacy }, async (t) => {
   const root = await mkdtemp('/tmp/pro-acp-');
   const mock = await startChromeFixture(legacy, root);
