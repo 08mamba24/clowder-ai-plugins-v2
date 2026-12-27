@@ -25,7 +25,8 @@ Chrome Host 目录在本机是 `cat-cafe-runtime/.cat-cafe/plugin-host/personal-
 
 ## 来源与版本
 
-- 代码：clowder-ai-plugins 仓，分支 `feat/gpt-pro-topic-bindings`（已 fast-forward 进现役登记来源 `feat/gpt-pro-local-acp`），插件版本 v0.5.0。
+- 代码：clowder-ai-plugins 仓，分支 `feat/gpt-pro-topic-bindings`（已 fast-forward 进现役登记来源 `feat/gpt-pro-local-acp`），插件版本 v0.5.1。
+- 私聊回合发起的交接能否送达，取决于 Air 引擎而不取决于插件：Air 的「私聊交接公屏触发源」修复（clowder-ai 仓分支 `fix/dm-handoff-public-source`）把私聊回合里的显式 handoff 改为先在公屏落一条触发行。本机 3030 自 2026-12-27 22:25 起带该修复（版本 `v2.1.1-31-g1719abbaa1-dirty`）；换回不含它的 Air 后，私聊回合里的 handoff 会重新失败。
 - 隔离验收记录与测试命令见 `plugins/gpt-pro/README.md` 的「复核」节。
 - 更新插件的正确路径：改来源工作树 → `clowder plugin install <来源>/plugins/gpt-pro` → `clowder plugin reload`。改来源工作树不会直接改变现役行为，但 `plugin check / update` 会从它同步，所以不要在那里做实验。
 
