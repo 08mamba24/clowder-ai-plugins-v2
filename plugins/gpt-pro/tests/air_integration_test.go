@@ -253,5 +253,113 @@ func TestGptProExternalACP(t *testing.T) {
 	if err != nil || string(finalTrace) != string(after)+"\"来自同伴的传球\"\n" || strings.Contains(string(finalTrace), "HANDOFF_PROSE_MUST_STAY_LOCAL") {
 		t.Fatalf("handoff should send only the explicit handoff goal: %v %q", err, finalTrace)
 	}
+	// v0.5.0: reinstall keeps the global binding, and per-topic bindings route
+	// through the installed plugin without touching Chrome-side state.
+	settings.Values["unboundPolicy"] = "global"
+	doJSON(t, srv.Handler(), http.MethodPut, settingsRoute, settings, http.StatusOK, nil, withLocal)
+	postJSON(t, srv.Handler(), "/api/v1/plugins/install", plugins.InstallRequest{Source: plugin}, http.StatusOK, nil, withLocal)
+	getJSON(t, srv.Handler(), settingsRoute, &snapshot, withLocal)
+	if !snapshot.Configured || snapshot.Values["conversationUrl"] != settings.Values["conversationUrl"] ||
+		snapshot.Values["pairingFile"] != settings.Values["pairingFile"] || snapshot.Values["unboundPolicy"] != "global" {
+		t.Fatalf("reinstall did not retain the global binding and unbound policy: %+v", snapshot)
+	}
+
+	readTopic := func(topicID string) []store.Message {
+		t.Helper()
+		var response struct {
+			Messages []store.Message
+		}
+		getJSON(t, srv.Handler(), "/api/v1/topics/"+topicID+"/messages?compact=1&limit=50", &response)
+		return response.Messages
+	}
+	lastReply := func(topicID string, triggerID string) store.Message {
+		t.Helper()
+		rows := readTopic(topicID)
+		if len(rows) == 0 || rows[len(rows)-1].TriggerMessageID != triggerID {
+			t.Fatalf("expected the latest reply to answer the trigger: %+v", rows)
+		}
+		return rows[len(rows)-1]
+	}
+
+	topicB, err := st.CreateTopic(ctx, store.Topic{Title: "逐话题绑定", PreferredAgentIDs: []string{member.ID}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pathB := "/api/v1/topics/" + topicB.ID
+	var statusPost engine.PostResult
+	postJSON(t, srv.Handler(), pathB+"/messages", map[string]string{
+		"content": "@砚砚Pro /pro-status",
+	}, http.StatusCreated, &statusPost)
+	eng.Wait()
+	statusReply := lastReply(topicB.ID, statusPost.Message.ID)
+	if statusReply.Status != store.StatusComplete || !strings.Contains(statusReply.Content, "未绑定") ||
+		!strings.Contains(statusReply.Content, "fixture-topic-chat") {
+		t.Fatalf("/pro-status should list the unbound topic and the authorized chats: %+v", statusReply)
+	}
+	var bindPost engine.PostResult
+	postJSON(t, srv.Handler(), pathB+"/messages", map[string]string{
+		"content": "@砚砚Pro /pro-bind https://chatgpt.com/c/fixture-topic-chat",
+	}, http.StatusCreated, &bindPost)
+	eng.Wait()
+	bindReply := lastReply(topicB.ID, bindPost.Message.ID)
+	if bindReply.Status != store.StatusComplete || !strings.Contains(bindReply.Content, "已绑定本话题到 fixture-topic-chat") {
+		t.Fatalf("/pro-bind should confirm the topic binding: %+v", bindReply)
+	}
+	var chatB engine.PostResult
+	postJSON(t, srv.Handler(), pathB+"/messages", map[string]string{
+		"content": "@砚砚Pro hi",
+	}, http.StatusCreated, &chatB)
+	eng.Wait()
+	chatBReply := lastReply(topicB.ID, chatB.Message.ID)
+	if chatBReply.Status != store.StatusComplete ||
+		!strings.HasPrefix(chatBReply.Content, "<!-- air-pro-chat/1 "+chatB.Message.ID) ||
+		!strings.Contains(chatBReply.Content, " fixture-topic-chat ") {
+		t.Fatalf("topic B chat should return through its own conversation: %+v", chatBReply)
+	}
+
+	// The original topic stays on the global default conversation.
+	var chatA2 engine.PostResult
+	postJSON(t, srv.Handler(), path+"/messages", map[string]string{
+		"content": "@砚砚Pro hi",
+	}, http.StatusCreated, &chatA2)
+	eng.Wait()
+	chatA2Reply := lastReply(tp.ID, chatA2.Message.ID)
+	if chatA2Reply.Status != store.StatusComplete ||
+		!strings.HasPrefix(chatA2Reply.Content, "<!-- air-pro-chat/1 "+chatA2.Message.ID) ||
+		!strings.Contains(chatA2Reply.Content, " fixture-pro-review ") {
+		t.Fatalf("unbound topic A chat should keep the global conversation: %+v", chatA2Reply)
+	}
+	perTopic, err := os.ReadFile(filepath.Join(mockDir, "submissions.jsonl"))
+	if err != nil || string(perTopic) != string(finalTrace)+"\"hi\"\n\"hi\"\n" {
+		t.Fatalf("per-topic chat trace mismatch: %v %q", err, perTopic)
+	}
+	ledger, err = os.ReadFile(filepath.Join(mockDir, "delivery-ledger.json"))
+	if err != nil || strings.Count(string(ledger), "assistantReturnAckedAt") != 4 {
+		t.Fatalf("expected the follow-up chat to acknowledge its predecessor: %v %s", err, ledger)
+	}
+
+	// The block policy refuses unbound chats in Air before any submission.
+	settings.Values["unboundPolicy"] = "block"
+	doJSON(t, srv.Handler(), http.MethodPut, settingsRoute, settings, http.StatusOK, nil, withLocal)
+	topicC, err := st.CreateTopic(ctx, store.Topic{Title: "停发策略", PreferredAgentIDs: []string{member.ID}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chatC engine.PostResult
+	postJSON(t, srv.Handler(), "/api/v1/topics/"+topicC.ID+"/messages", map[string]string{
+		"content": "@砚砚Pro hi",
+	}, http.StatusCreated, &chatC)
+	eng.Wait()
+	chatCReply := lastReply(topicC.ID, chatC.Message.ID)
+	if chatCReply.Status != store.StatusError || !strings.Contains(chatCReply.ErrorText, "尚未绑定") {
+		t.Fatalf("block policy should stop the unbound chat with guidance: %+v", chatCReply)
+	}
+	blocked, err := os.ReadFile(filepath.Join(mockDir, "submissions.jsonl"))
+	if err != nil || string(blocked) != string(perTopic) {
+		t.Fatalf("block policy must not submit anything: %v %q", err, blocked)
+	}
+	settings.Values["unboundPolicy"] = "global"
+	doJSON(t, srv.Handler(), http.MethodPut, settingsRoute, settings, http.StatusOK, nil, withLocal)
+	t.Logf("Air verified per-topic bindings, the block policy, and the retained global default")
 	t.Logf("Air verified a review, two ordinary chat turns, a deduplicated retry, and an agent handoff through the installed plugin")
 }

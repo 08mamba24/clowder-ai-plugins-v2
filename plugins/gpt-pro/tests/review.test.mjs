@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createConnection, createServer as createNetServer } from 'node:net';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { validateManifest } from '../../../scripts/discover.mjs';
+import { parseBindingSettings } from '../air.mjs';
 import { pinChatDelivery } from '../chat-delivery.mjs';
 import { runReview } from '../review.mjs';
-import { conversation, material, packageHash, startChromeFixture, ticket } from './chrome-fixture.mjs';
+import { deleteTopicBinding, readTopicBinding, writeTopicBinding } from '../topic-binding.mjs';
+import { conversation, material, packageHash, startChromeFixture, ticket, topicConversation } from './chrome-fixture.mjs';
 
 const legacy = process.env.CLOWDER_PRO_LEGACY_SOURCE;
 const options = { timeoutMs: 1750, pollMs: 15 };
@@ -15,10 +19,12 @@ const signal = new AbortController().signal;
 const topicId = 'fixture-topic';
 const agentId = 'gpt-pro';
 const sourceId = 'fixture-request';
-const agent = (id, triggerMessageId) => ({
-  id, triggerMessageId, topicId, senderType: 'agent', channel: 'public', status: 'streaming', agentId,
+const agent = (id, triggerMessageId, topic = topicId) => ({
+  id, triggerMessageId, topicId: topic, senderType: 'agent', channel: 'public', status: 'streaming', agentId,
 });
-const human = (id, content) => ({ id, content, topicId, senderType: 'user', channel: 'public', status: 'complete' });
+const human = (id, content, topic = topicId) => ({
+  id, content, topicId: topic, senderType: 'user', channel: 'public', status: 'complete',
+});
 const peerHandoff = (id, fromAgentId, action, content = '只写给人类看的过渡文案 MUST_NOT_LEAVE') => ({
   id, content, topicId, senderType: 'agent', agentId: fromAgentId, channel: 'public', status: 'complete', action,
 });
@@ -43,17 +49,27 @@ test('an original chat stays pinned when its conversation setting changes', asyn
   await assert.rejects(pinChatDelivery(dataPath, topicId, { ...original, hash: 'f'.repeat(64) }, conversation), /已关联其他聊天/);
 });
 
-async function airFixture(t, messages) {
+async function airFixture(t, messages, { settings } = {}) {
+  // A single array keeps the original single-topic shape; an object keyed by
+  // topic id serves per-topic bindings tests.
+  const topics = Array.isArray(messages) ? { [topicId]: messages } : messages;
   const http = createServer((request, response) => {
     const url = new URL(request.url, 'http://localhost');
-    const route = '/api/v1/topics/' + topicId;
-    if (request.method === 'GET' && url.pathname === route) {
-      response.end(JSON.stringify({ topic: { id: topicId } }));
-    } else if (request.method === 'GET' && url.pathname === route + '/messages') {
-      response.end(JSON.stringify({ messages, hasMore: false }));
-    } else {
-      response.writeHead(404).end();
+    const topicMatch = /^\/api\/v1\/topics\/([A-Za-z0-9_-]+)(\/messages)?$/.exec(url.pathname);
+    if (topicMatch && topics[topicMatch[1]]) {
+      if (topicMatch[2]) response.end(JSON.stringify({ messages: topics[topicMatch[1]], hasMore: false }));
+      else response.end(JSON.stringify({ topic: { id: topicMatch[1] } }));
+      return;
     }
+    if (request.method === 'GET' && url.pathname === '/api/v1/plugins/gpt-pro/settings' && settings) {
+      response.end(JSON.stringify({ pluginId: 'gpt-pro', configured: true, values: settings }));
+      return;
+    }
+    if (request.method === 'GET' && url.pathname === '/api/v1/agents') {
+      response.end(JSON.stringify({ agents: [{ id: agentId, adapter: 'gpt-pro' }] }));
+      return;
+    }
+    response.writeHead(404).end();
   });
   await new Promise((resolve) => http.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => http.close(resolve)));
@@ -105,7 +121,7 @@ test('the legacy Host and worker support replay, causal return, and post-commit 
   assert.match(firstVerdict, new RegExp(sourceId + ' ' + packageHash + ' ' + conversation + ' fixture-user-2 fixture-assistant-fixture-user-2'));
   assert.match(firstVerdict, /模拟算式核对无误/);
   const ledgerEntry = async (id) => (await mock.readLedger()).find((entry) => entry.idempotencyKey === 'air-pro-v1:' + id);
-  assert.match((await ledgerEntry(sourceId)).assistantReturn.content, /AIR-PRO\/1/);
+  assert.match((await persistedLedgerEntry(mock, sourceId, (entry) => entry.assistantReturn)).assistantReturn.content, /AIR-PRO\/1/);
 
   const ackSource = human('ack-source', '@gpt-pro /pro-ack ' + sourceId);
   const ackTurn = agent('ack-turn', ackSource.id);
@@ -126,7 +142,7 @@ test('the legacy Host and worker support replay, causal return, and post-commit 
   messages.push(agent('subsequent-retry', sourceId));
   assert.match(await runReview(env('subsequent-retry'), signal, options), /没有这条待确认/);
 
-  assert.equal((await ledgerEntry(foreign.id)).assistantReturn.state, 'pending');
+  assert.equal((await persistedLedgerEntry(mock, foreign.id, (entry) => entry.assistantReturn)).assistantReturn.state, 'pending');
   const stored = await ledgerEntry(sourceId);
   assert.equal(stored.assistantReturn, undefined);
   assert.ok(stored.assistantReturnAckedAt);
@@ -299,4 +315,292 @@ test('a dropped socket reply after Host commit replays without resending and wri
 
   const outbound = (await readFile(root + '/submissions.jsonl', 'utf8')).trim().split('\n').map(JSON.parse);
   assert.deepEqual(outbound, ['测试回执丢失后幂等重放']);
+});
+
+// --- per-topic bindings (v0.5.0) ---
+
+const legacyModule = (relative) => import(pathToFileURL(join(legacy, relative)));
+
+// The Host mutates the in-memory ledger entry before its persist settles, and
+// waitForReturn observes memory through the socket. Ledger file assertions
+// therefore poll for the persisted state instead of reading once.
+async function persistedLedgerEntry(mock, id, expect) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const entry = (await mock.readLedger()).find((candidate) => candidate.idempotencyKey === 'air-pro-v1:' + id);
+    if (entry && expect(entry)) return entry;
+    await delay(15);
+  }
+  throw new Error('ledger entry ' + id + ' never reached the expected persisted state');
+}
+
+async function boundTopicsFixture(t, { settings, topics } = {}) {
+  const root = await mkdtemp('/tmp/pro-topic-');
+  const mock = await startChromeFixture(legacy, root);
+  t.after(async () => {
+    await mock.stop();
+    await rm(root, { recursive: true, force: true });
+  });
+  const messagesByTopic = topics ?? { [topicId]: [] };
+  const makeEnv = await airFixture(t, messagesByTopic, {
+    settings: typeof settings === 'function' ? settings(mock) : settings,
+  });
+  const dataPath = join(root, 'air.db');
+  const env = (turnId, topic = topicId) => makeEnv(turnId, {
+    CLOWDER_PRO_PAIRING_FILE: mock.pairingPath,
+    CLOWDER_DATA_PATH: dataPath,
+    ...(settings ? { CLOWDER_PRO_AGENT_ID: '', CLOWDER_PRO_CONVERSATION_ID: '' } : {}),
+    CLOWDER_TOPIC_ID: topic,
+  });
+  return { root, mock, dataPath, env, messagesByTopic };
+}
+
+test('topic binding files stay private, exact, and independent per topic', async (t) => {
+  const root = await mkdtemp('/tmp/pro-bindfile-');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dataPath = join(root, 'air.db');
+  await writeTopicBinding(dataPath, topicId, 'chat-a');
+  const [dirStat, fileStat] = await Promise.all([
+    stat(join(root, 'gpt-pro-topic-bindings')),
+    stat(join(root, 'gpt-pro-topic-bindings', topicId + '.json')),
+  ]);
+  assert.equal(dirStat.mode & 0o777, 0o700);
+  assert.equal(fileStat.mode & 0o777, 0o600);
+  assert.equal((await readTopicBinding(dataPath, topicId)).conversationId, 'chat-a');
+
+  await writeTopicBinding(dataPath, topicId, 'chat-a'); // same conversation stays idempotent
+  await assert.rejects(writeTopicBinding(dataPath, topicId, 'chat-b'), /已绑定会话 chat-a/);
+  await writeTopicBinding(dataPath, 'fixture-topic-b', 'chat-b');
+  assert.equal((await readTopicBinding(dataPath, 'fixture-topic-b')).conversationId, 'chat-b');
+
+  const bindingPath = join(root, 'gpt-pro-topic-bindings', topicId + '.json');
+  const good = await readFile(bindingPath, 'utf8');
+  const goodRecord = JSON.parse(good);
+  for (const damaged of [
+    JSON.stringify({ ...goodRecord, extra: 1 }),
+    JSON.stringify({ ...goodRecord, topicId: 'other-topic' }),
+    JSON.stringify({ ...goodRecord, boundAt: 'not-a-timestamp' }),
+    'not-json',
+  ]) {
+    await writeFile(bindingPath, damaged);
+    await assert.rejects(readTopicBinding(dataPath, topicId), /损坏/);
+  }
+  await chmod(bindingPath, 0o644);
+  await assert.rejects(readTopicBinding(dataPath, topicId), /损坏/);
+  await symlink(bindingPath, join(root, 'gpt-pro-topic-bindings', 'linked.json'));
+  await assert.rejects(readTopicBinding(dataPath, 'linked'), /损坏/);
+  assert.equal(await readTopicBinding(dataPath, 'missing-topic'), null);
+
+  assert.equal(await deleteTopicBinding(dataPath, topicId), true);
+  assert.equal(await deleteTopicBinding(dataPath, topicId), false);
+  assert.equal(await readTopicBinding(dataPath, topicId), null);
+});
+
+test('binding settings validate the unbound policy', () => {
+  const base = { conversationUrl: 'https://chatgpt.com/c/abc-123', pairingFile: '/tmp/pairing.json' };
+  assert.deepEqual(parseBindingSettings(base), {
+    conversationId: 'abc-123', pairingFile: '/tmp/pairing.json', unboundPolicy: 'global',
+  });
+  assert.deepEqual(parseBindingSettings({ ...base, unboundPolicy: 'block' }), {
+    conversationId: 'abc-123', pairingFile: '/tmp/pairing.json', unboundPolicy: 'block',
+  });
+  assert.throws(() => parseBindingSettings({ ...base, unboundPolicy: 'weird' }), /未绑定话题的处理方式无效/);
+});
+
+test('/pro-bind only accepts authorized conversations and keeps them topic-scoped', { skip: !legacy }, async (t) => {
+  const { root, dataPath, env, messagesByTopic } = await boundTopicsFixture(t);
+  const messages = messagesByTopic[topicId];
+
+  messages.push(human('bind-a', '@gpt-pro /pro-bind https://chatgpt.com/c/' + topicConversation), agent('turn-bind', 'bind-a'));
+  assert.match(await runReview(env('turn-bind'), signal, options), /已绑定本话题到 fixture-topic-chat/);
+
+  messages.push(human('bind-again', '@gpt-pro /pro-bind ' + topicConversation), agent('turn-bind-2', 'bind-again'));
+  assert.match(await runReview(env('turn-bind-2'), signal, options), /无需重复绑定/);
+
+  messages.push(human('bind-other', '@gpt-pro /pro-bind ' + conversation), agent('turn-bind-3', 'bind-other'));
+  await assert.rejects(runReview(env('turn-bind-3'), signal, options), /已绑定会话 fixture-topic-chat/);
+
+  const rejections = [
+    ['bind-query', '@gpt-pro /pro-bind https://chatgpt.com/c/chat-1?x=1', /精确的/],
+    ['bind-hash', '@gpt-pro /pro-bind https://chatgpt.com/c/chat-1#frag', /精确的/],
+    ['bind-host', '@gpt-pro /pro-bind https://example.com/c/chat-1', /精确的/],
+    ['bind-text', '@gpt-pro /pro-bind 这不是地址', /精确的/],
+    ['bind-unknown', '@gpt-pro /pro-bind not-authorized', /尚未在 Chrome 扩展授权/],
+  ];
+  for (const [id, body, pattern] of rejections) {
+    messages.push(human(id, body), agent('turn-' + id, id));
+    await assert.rejects(runReview(env('turn-' + id), signal, options), pattern);
+  }
+  assert.deepEqual(await readdir(join(root, 'gpt-pro-topic-bindings')), [topicId + '.json']);
+  assert.deepEqual(await readTopicBinding(dataPath, topicId).then((row) => row.conversationId), topicConversation);
+  await assert.rejects(stat(join(root, 'submissions.jsonl')), { code: 'ENOENT' });
+
+  messages.push(peerHandoff('bind-handoff', 'antigravity', {
+    action: 'handoff', targets: [agentId], goal: '@砚砚Pro /pro-bind https://chatgpt.com/c/' + topicConversation,
+  }), agent('turn-bind-handoff', 'bind-handoff'));
+  assert.match(await runReview(env('turn-bind-handoff'), signal, options), /无需重复绑定/);
+
+  const dmBind = {
+    ...peerHandoff('bind-dm', 'antigravity', { action: 'handoff', targets: [agentId], goal: '@砚砚Pro /pro-bind not-authorized' }),
+    channel: 'dm',
+  };
+  messages.push(dmBind, agent('turn-bind-dm', 'bind-dm'));
+  await assert.rejects(runReview(env('turn-bind-dm'), signal, options), /handoff/);
+});
+
+test('a bound topic reaches its own conversation while unbound topics keep the global default', { skip: !legacy }, async (t) => {
+  const topicB = 'fixture-topic-b';
+  const { root, env, messagesByTopic } = await boundTopicsFixture(t, { topics: { [topicId]: [], [topicB]: [] } });
+  const messagesA = messagesByTopic[topicId];
+  const messagesB = messagesByTopic[topicB];
+
+  messagesA.push(human('bind-a', '@gpt-pro /pro-bind ' + topicConversation), agent('turn-bind', 'bind-a'));
+  assert.match(await runReview(env('turn-bind'), signal, options), /已绑定本话题到/);
+
+  messagesA.push(human('chat-a', '@gpt-pro hi'), agent('turn-a', 'chat-a'));
+  const replyA = await runReview(env('turn-a'), signal, options);
+  assert.match(replyA, new RegExp('^<!-- air-pro-chat/1 chat-a [a-f0-9]{64} ' + topicConversation + ' fixture-user-\\d+'));
+
+  messagesB.push(human('chat-b', '@gpt-pro hi', topicB), agent('turn-b', 'chat-b', topicB));
+  const replyB = await runReview(env('turn-b', topicB), signal, options);
+  assert.match(replyB, new RegExp('^<!-- air-pro-chat/1 chat-b [a-f0-9]{64} ' + conversation + ' fixture-user-\\d+'));
+
+  const outbound = (await readFile(join(root, 'submissions.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(outbound, ['hi', 'hi']);
+});
+
+test('the block policy stops unbound chats but keeps every control command usable', { skip: !legacy }, async (t) => {
+  const { root, env, messagesByTopic } = await boundTopicsFixture(t, {
+    settings: (mock) => ({
+      conversationUrl: 'https://chatgpt.com/c/' + conversation,
+      pairingFile: mock.pairingPath,
+      unboundPolicy: 'block',
+    }),
+  });
+  const messages = messagesByTopic[topicId];
+
+  messages.push(human('blocked', '@gpt-pro hi'), agent('turn-blocked', 'blocked'));
+  await assert.rejects(runReview(env('turn-blocked'), signal, options), /尚未绑定砚砚Pro 会话/);
+  await assert.rejects(stat(join(root, 'submissions.jsonl')), { code: 'ENOENT' });
+
+  messages.push(human('status-b', '@gpt-pro /pro-status'), agent('turn-status', 'status-b'));
+  const status = await runReview(env('turn-status'), signal, options);
+  assert.match(status, /未绑定停发/);
+  assert.doesNotMatch(status, /回退到全局默认聊天/);
+  assert.match(status, new RegExp(topicConversation));
+  assert.match(status, new RegExp(conversation));
+
+  messages.push(human('bind-b', '@gpt-pro /pro-bind ' + topicConversation), agent('turn-bind', 'bind-b'));
+  assert.match(await runReview(env('turn-bind'), signal, options), /已绑定本话题到/);
+
+  messages.push(human('chat-b', '@gpt-pro hi'), agent('turn-chat', 'chat-b'));
+  const reply = await runReview(env('turn-chat'), signal, options);
+  assert.match(reply, new RegExp('^<!-- air-pro-chat/1 chat-b [a-f0-9]{64} ' + topicConversation + ' '));
+
+  messages.push(human('unbind-b', '@gpt-pro /pro-unbind'), agent('turn-unbind', 'unbind-b'));
+  assert.match(await runReview(env('turn-unbind'), signal, options), /已解除本话题绑定/);
+
+  messages.push(human('chat-final', '@gpt-pro hi'), agent('turn-final', 'chat-final'));
+  await assert.rejects(runReview(env('turn-final'), signal, options), /尚未绑定砚砚Pro 会话/);
+
+  const outbound = (await readFile(join(root, 'submissions.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(outbound, ['hi']);
+});
+
+test('a rebinding keeps old-message retries and acks pinned to the delivered conversation', { skip: !legacy }, async (t) => {
+  const { root, mock, env, messagesByTopic } = await boundTopicsFixture(t);
+  const messages = messagesByTopic[topicId];
+
+  messages.push(human('bind-a', '@gpt-pro /pro-bind ' + topicConversation), agent('turn-bind', 'bind-a'));
+  await runReview(env('turn-bind'), signal, options);
+
+  // chat-y is delivered but its reply never lands in Air, so a later retry of
+  // it must be refused by the pinned delivery record.
+  messages.push(human('chat-y', '@gpt-pro hi'), agent('turn-y', 'chat-y'));
+  const replyY = await runReview(env('turn-y'), signal, options);
+  assert.match(replyY, /^<!-- air-pro-chat\/1 chat-y /);
+
+  // chat-x delivers and lands its reply while chat-y stays pending. Its send
+  // sees no completed receipt yet, so the pinned chat-y is left untouched.
+  messages.push(human('chat-x', '@gpt-pro hi'), agent('turn-x', 'chat-x'));
+  const replyX = await runReview(env('turn-x'), signal, options);
+  assert.match(replyX, new RegExp('^<!-- air-pro-chat/1 chat-x [a-f0-9]{64} ' + topicConversation + ' '));
+  messages.find((row) => row.id === 'turn-x').status = 'complete';
+  messages.find((row) => row.id === 'turn-x').content = replyX;
+
+  messages.push(human('unbind-1', '@gpt-pro /pro-unbind'), agent('turn-unbind', 'unbind-1'));
+  assert.match(await runReview(env('turn-unbind'), signal, options), /已解除本话题绑定/);
+  messages.push(human('bind-g', '@gpt-pro /pro-bind ' + conversation), agent('turn-bind-g', 'bind-g'));
+  assert.match(await runReview(env('turn-bind-g'), signal, options), /已绑定本话题到 fixture-pro-review/);
+
+  messages.push(agent('turn-y-retry', 'chat-y'));
+  await assert.rejects(runReview(env('turn-y-retry'), signal, options), /已关联其他聊天/);
+
+  messages.push(human('ack-x', '@gpt-pro /pro-ack chat-x'), agent('turn-ack-x', 'ack-x'));
+  assert.match(await runReview(env('turn-ack-x'), signal, options), /已确认收件/);
+  const ledger = await mock.readLedger();
+  const acked = ledger.find((candidate) => candidate.idempotencyKey === 'air-pro-v1:chat-x');
+  assert.ok(acked.assistantReturnAckedAt);
+  assert.equal(acked.assistantReturn, undefined);
+  const pending = ledger.find((candidate) => candidate.idempotencyKey === 'air-pro-v1:chat-y');
+  assert.equal(pending.assistantReturn.state, 'pending');
+
+  const outbound = (await readFile(join(root, 'submissions.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(outbound, ['hi', 'hi']);
+});
+
+test('a Chrome-side revocation fails closed before the next send', { skip: !legacy }, async (t) => {
+  const { root, env, messagesByTopic } = await boundTopicsFixture(t);
+  const messages = messagesByTopic[topicId];
+
+  messages.push(human('bind-a', '@gpt-pro /pro-bind ' + topicConversation), agent('turn-bind', 'bind-a'));
+  await runReview(env('turn-bind'), signal, options);
+
+  const { revokePersonalChromeConversation } = await legacyModule('native-host/conversation-binding.mjs');
+  await revokePersonalChromeConversation(join(root, 'conversation-binding.json'), topicConversation, new Date().toISOString());
+
+  messages.push(human('chat-r', '@gpt-pro hi'), agent('turn-revoked', 'chat-r'));
+  await assert.rejects(runReview(env('turn-revoked'), signal, options), /已不在 Chrome 授权列表/);
+  await assert.rejects(stat(join(root, 'submissions.jsonl')), { code: 'ENOENT' });
+
+  messages.push(human('status-r', '@gpt-pro /pro-status'), agent('turn-status', 'status-r'));
+  const status = await runReview(env('turn-status'), signal, options);
+  assert.match(status, new RegExp('本话题绑定：' + topicConversation));
+  assert.match(status, new RegExp(conversation));
+
+  messages.push(human('unbind-r', '@gpt-pro /pro-unbind'), agent('turn-unbind', 'unbind-r'));
+  assert.match(await runReview(env('turn-unbind'), signal, options), /已解除本话题绑定/);
+});
+
+test('concurrent topics bind and deliver through their own conversations', { skip: !legacy }, async (t) => {
+  const topicB = 'fixture-topic-b';
+  const { root, env, messagesByTopic } = await boundTopicsFixture(t, { topics: { [topicId]: [], [topicB]: [] } });
+  const messagesA = messagesByTopic[topicId];
+  const messagesB = messagesByTopic[topicB];
+
+  messagesA.push(human('bind-a', '@gpt-pro /pro-bind ' + topicConversation), agent('turn-bind-a', 'bind-a'));
+  messagesB.push(human('bind-b', '@gpt-pro /pro-bind ' + conversation, topicB), agent('turn-bind-b', 'bind-b', topicB));
+  const [boundA, boundB] = await Promise.all([
+    runReview(env('turn-bind-a'), signal, options),
+    runReview(env('turn-bind-b', topicB), signal, options),
+  ]);
+  assert.match(boundA, /已绑定本话题到 fixture-topic-chat/);
+  assert.match(boundB, new RegExp('已绑定本话题到 ' + conversation));
+
+  messagesA.push(human('chat-a', '@gpt-pro hi'), agent('turn-a', 'chat-a'));
+  messagesB.push(human('chat-b', '@gpt-pro hi', topicB), agent('turn-b', 'chat-b', topicB));
+  const [replyA, replyB] = await Promise.all([
+    runReview(env('turn-a'), signal, options),
+    runReview(env('turn-b', topicB), signal, options),
+  ]);
+  assert.match(replyA, new RegExp('^<!-- air-pro-chat/1 chat-a [a-f0-9]{64} ' + topicConversation + ' '));
+  assert.match(replyB, new RegExp('^<!-- air-pro-chat/1 chat-b [a-f0-9]{64} ' + conversation + ' '));
+
+  const [fileA, fileB] = await Promise.all([
+    readFile(join(root, 'gpt-pro-topic-bindings', topicId + '.json'), 'utf8'),
+    readFile(join(root, 'gpt-pro-topic-bindings', topicB + '.json'), 'utf8'),
+  ]);
+  assert.equal(JSON.parse(fileA).conversationId, topicConversation);
+  assert.equal(JSON.parse(fileB).conversationId, conversation);
+  const outbound = (await readFile(join(root, 'submissions.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse).sort();
+  assert.deepEqual(outbound, ['hi', 'hi']);
 });

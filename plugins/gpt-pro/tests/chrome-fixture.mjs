@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 
 export const conversation = 'fixture-pro-review';
+export const topicConversation = 'fixture-topic-chat';
 export const packageHash = '75c3a34103b5e3a9acfa128bb969ce53bd72590c880144ca151a39050bdec6ad';
 export const material = '离线模拟票：核对 2 + 2 = 4。';
 export const ticket = (body = material) =>
@@ -27,8 +28,13 @@ export async function startChromeFixture(legacy, root) {
     artifactDigest: helper, pairingSecret: 'fixture_'.repeat(6), installedAt: stamp, updatedAt: stamp,
   }), { mode: 0o600, flag: 'wx' });
   const url = 'https://chatgpt.com/c/' + conversation;
-  await authorizePersonalChromeConversation(join(root, 'conversation-binding.json'), {
+  const topicUrl = 'https://chatgpt.com/c/' + topicConversation;
+  const bindingPath = join(root, 'conversation-binding.json');
+  await authorizePersonalChromeConversation(bindingPath, {
     conversationId: conversation, chatUrl: url, authorizedAt: stamp, updatedAt: stamp,
+  });
+  await authorizePersonalChromeConversation(bindingPath, {
+    conversationId: topicConversation, chatUrl: topicUrl, authorizedAt: stamp, updatedAt: stamp,
   });
 
   const host = spawn(process.execPath, [path('native-host/native-host.mjs'), '--pairing-record', pairingPath], {
@@ -55,7 +61,9 @@ export async function startChromeFixture(legacy, root) {
     action: { onClicked: event, setBadgeText() {}, setTitle() {} },
     alarms: { onAlarm: event, async create() {} },
     tabs: {
-      async query() { return [{ id: 7, url }]; },
+      // One open tab per authorized conversation, mirroring the real
+      // one-tab-per-chat requirement of the extension.
+      async query() { return [{ id: 7, url }, { id: 8, url: topicUrl }]; },
       async sendMessage(_id, request) {
         const { v, requestId, idempotencyKey, expectedRevisions: observedRevisions } = request;
         const echo = { v, requestId, idempotencyKey, observedRevisions };
@@ -74,12 +82,15 @@ export async function startChromeFixture(legacy, root) {
         void (async () => {
           for (let attempt = 0; attempt < 100; attempt++) {
             const entries = await readLedger();
-            if (entries.some((entry) => entry.idempotencyKey === idempotencyKey && entry.hostMessageId === hostMessageId)) {
+            // Echo the conversation from the ledger entry so each tab observes
+            // its own conversation instead of a hard-coded one.
+            const entry = entries.find((candidate) => candidate.idempotencyKey === idempotencyKey && candidate.hostMessageId === hostMessageId);
+            if (entry) {
               const content = request.text.includes('SIMULATE_WRONG_HASH')
                 ? binding.replace(/[a-f0-9]{64}$/, 'f'.repeat(64)) : binding;
               onContent({
                 ...echo, requestId: 'fixture-final-' + hostMessageId, kind: 'assistant_final_observed',
-                conversationId: conversation, hostMessageId, assistantMessageId: 'fixture-assistant-' + hostMessageId,
+                conversationId: entry.conversationId, hostMessageId, assistantMessageId: 'fixture-assistant-' + hostMessageId,
                 content: review ? content + '\n通过。模拟算式核对无误。' : '你好，收到：' + request.text,
               }, {}, () => {});
               return;
