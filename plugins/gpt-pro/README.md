@@ -70,7 +70,7 @@ cd "$CLOWDER_PRO_AIR_TEST_TREE"
 TMPDIR=/tmp go test -overlay .pro-test-overlay.json ./internal/server -run '^TestGptProExternalACP$' -count=1 -timeout 45s -v
 ```
 
-2026-12-27 逐话题绑定隔离验收（本工作树，分支 feat/gpt-pro-topic-bindings）：Node 24 全量 16 项测试（含绑定文件权限与损坏拒绝、/pro-bind 授权校验与来源限制、绑定与未绑定话题的路由隔离、block 策略下指令可用、换绑后重试停发与 /pro-ack 确认旧会话、Chrome 侧撤销授权即时停发、双话题并发）连续 3 次全绿；隔离 Air 树 5e14e9189d 的 TestGptProExternalACP 追加新断言后一次通过（12.3s），覆盖 /pro-status 与 /pro-bind 把话题 B 绑到 fixture-topic-chat、未绑定话题仍走全局默认、submissions 逐行精确比对、block 策略停发零提交、重装 v0.5.0 后设置快照保留全局绑定与策略。
+2026-12-27 逐话题绑定隔离验收（本工作树，分支 feat/gpt-pro-topic-bindings）：review 修正：会话标题仅在围栏内展示——/pro-bind 回帖与 /pro-status 首行不再携带标题，读侧按旧版 safeConversationTitle 规则清洗标题缓存（控制字符与双向覆盖整条丢弃、空白折叠、占位名忽略）。Node 24 全量 17 项测试（含绑定文件权限与损坏拒绝、/pro-bind 授权校验与来源限制、绑定与未绑定话题的路由隔离、block 策略下指令可用、换绑后重试停发与 /pro-ack 确认旧会话、Chrome 侧撤销授权即时停发、双话题并发）连续 3 次全绿；隔离 Air 树 5e14e9189d 的 TestGptProExternalACP 追加新断言后一次通过（12.3s），覆盖 /pro-status 与 /pro-bind 把话题 B 绑到 fixture-topic-chat、未绑定话题仍走全局默认、submissions 逐行精确比对、block 策略停发零提交、重装 v0.5.0 后设置快照保留全局绑定与策略。
 
 2026-12-26 本机模拟验收中，插件和目录发现测试共 6 项通过，Air 从本地目录安装插件的端到端测试连续 3 次通过。
 
