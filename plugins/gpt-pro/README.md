@@ -24,6 +24,26 @@ Personal Chrome Host 的回执必须带有匹配的请求、幂等键、版本�
 
 超时或回执不明时重试原消息，沿用 Host 幂等键。重新发送一张票会产生新的 Air 消息 ID。回帖绑定失败的票保留在 Host 供核对。
 
+## 逐话题绑定
+
+从 v0.5.0 起，每个 Air 话题可绑定各自已授权的 ChatGPT 聊天，互不串线。未绑定的话题按插件设置「未绑定话题的处理」路由：回退到全局默认聊天（默认，保持 v0.4 行为），或停发并提示先绑定。
+
+控制指令（来源规则与普通聊天一致：人类在原话题开头点名，或同伴显式交接）：
+
+- `@砚砚Pro /pro-bind <聊天地址或会话 ID>`：把当前话题绑定到一条已在 Chrome 扩展授权的会话。换绑需先 `/pro-unbind` 再绑定，两步显式完成。
+- `@砚砚Pro /pro-status`：查看当前话题绑定、全局默认会话与已授权聊天列表。
+- `@砚砚Pro /pro-unbind`：解除当前话题绑定，未绑定时也返回成功。
+
+绑定记录按话题分文件存放在 Air 数据同级的 `gpt-pro-topic-bindings/<topicId>.json`（目录 0700、文件 0600、临时文件原子替换），每个回合是独立进程，天然无跨话题写竞争。绑定前会校验会话在授权列表内，未授权直接拒绝且不连套接字；每个回合重新校验授权列表，会话在 Chrome 侧被取消授权后，下一回合立即报错停发，不会落到 Host 错误码。
+
+旧消息重试与 `/pro-ack` 仍锁定原投递会话：换绑后重试旧消息按原投递记录停发核对，`/pro-ack` 也能确认旧会话的回帖。全局默认聊天与会话终审票的校验规则不变。
+
+Chrome 侧前提：
+
+- 每条会话的标签页须保持打开且唯一，扩展按 URL 定位标签页。
+- 同时授权最多 32 条会话。
+- 新的 ChatGPT 会话先发出首条消息拿到 `/c/<id>` 地址，再在 Chrome 打开它并点击一次扩展图标完成授权。授权只能由人类点击图标产生。
+
 ## 复核
 
 环境使用 Air 源码 `5e14e9189d1f3e1f6b23d968ea40ffb29dce659f` 和旧版 Host 源码 `1acc46fdce30534bb5c145c3ce966d8654be1f14` 下的 `plugins/personal-chrome-companion`。测试启动隔离的 HTTP 测试服务器、临时 SQLite、旧版 Native Messaging 辅助进程和原版扩展 service worker。Chrome 页面端口只处理模拟票，扩展与辅助进程之间走真实的 Native Messaging 帧。
@@ -49,6 +69,8 @@ PY
 cd "$CLOWDER_PRO_AIR_TEST_TREE"
 TMPDIR=/tmp go test -overlay .pro-test-overlay.json ./internal/server -run '^TestGptProExternalACP$' -count=1 -timeout 45s -v
 ```
+
+2026-12-27 逐话题绑定隔离验收（本工作树，分支 feat/gpt-pro-topic-bindings）：Node 24 全量 16 项测试（含绑定文件权限与损坏拒绝、/pro-bind 授权校验与来源限制、绑定与未绑定话题的路由隔离、block 策略下指令可用、换绑后重试停发与 /pro-ack 确认旧会话、Chrome 侧撤销授权即时停发、双话题并发）连续 3 次全绿；隔离 Air 树 5e14e9189d 的 TestGptProExternalACP 追加新断言后一次通过（12.3s），覆盖 /pro-status 与 /pro-bind 把话题 B 绑到 fixture-topic-chat、未绑定话题仍走全局默认、submissions 逐行精确比对、block 策略停发零提交、重装 v0.5.0 后设置快照保留全局绑定与策略。
 
 2026-12-26 本机模拟验收中，插件和目录发现测试共 6 项通过，Air 从本地目录安装插件的端到端测试连续 3 次通过。
 
