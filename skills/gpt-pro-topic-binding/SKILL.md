@@ -65,7 +65,10 @@ description: |
 | `本话题绑定的聊天 <ID> 已不在 Chrome 授权列表` | 该会话在 Chrome 侧被取消授权：`/pro-unbind` 后重新绑 |
 | `本话题的砚砚Pro 绑定记录损坏` | 绑定文件被改动过：`/pro-unbind` 后重新 `/pro-bind` |
 | `请由人类在原话题开头点名砚砚Pro，或由同伴通过 handoff 明确交接纯文本` | 来源不合规：没在开头点名、走了私聊、带了附件 |
-| `无法在 Air 话题里核对这张原始终审票` | 触发这轮的交接来自私聊回合（服务日志能看到 `handoff.queue … channel=dm`），源消息不在公开时间线：在公开回合里重新 handoff 砚砚Pro。与终审票本身无关 |
+| `触发本轮砚砚Pro 的消息不在话题的公开消息里…`（v0.5.1 起）或 `无法在 Air 话题里核对这张原始终审票`（v0.5.0 及更早的同一问题） | 触发这轮的交接来自私聊回合（服务日志能看到 `handoff.queue … channel=dm`），源消息不在公开时间线；或是在重试很久以前的回合。在公开回合里重新点名 / handoff 砚砚Pro；要续聊就新发一条消息。与终审票本身无关 |
+| `本轮砚砚Pro 回合状态是 <status>，不是进行中` | 回合已被中断或处于旧状态：在 Air 里重试原消息 |
+| `本轮砚砚Pro 回合不是公开的成员回合，不外发` | 回合落在私聊频道：等一个公开回合再点名 / handoff |
+| `要确认的原消息 <ID> 不在话题最近的公开消息里` | `/pro-ack` 的目标太旧或不存在：在 Air 里重试那条原消息来完成确认 |
 | `Personal Chrome 未确认送达（BOUND_TAB_NOT_FOUND / AMBIGUOUS_BOUND_TABS）` | 该会话的 Chrome 标签页被关了 / 开了两个：保持恰好一个 |
 | `Personal Chrome 未确认送达（HOST_MESSAGE_NOT_OBSERVED）` | 页面气泡没匹配上，诊断已留在 Host 账本：带上源消息 ID 交给维护者 |
 | `Personal Chrome 未确认送达（STALE_HELPER）` | Native Host 进程还是旧版：请人类在 `chrome://extensions` 重新加载扩展并刷新 ChatGPT 标签页 |
