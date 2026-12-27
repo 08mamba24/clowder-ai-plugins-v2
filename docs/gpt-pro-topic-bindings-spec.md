@@ -1,7 +1,7 @@
 # gpt-pro 逐话题独立绑定（v0.5.0）实施规格
 
 > 出方案：素狸（67281a3d） · 实现：霜狸（c106ff65） · 验收：素狸
-> 基线：插件仓 `a3fadfa`（分支 feat/gpt-pro-local-acp，现役 3030 正在加载） · Air 隔离树 `5e14e9189d`（/Users/yuhan/cat-cafe/clowder-ai-air-pro-check）
+> 基线：插件仓 `a3fadfa`（分支 feat/gpt-pro-local-acp，现役安装副本 ~/.clowder-l/plugins/gpt-pro 的登记来源） · Air 隔离树 `5e14e9189d`（/Users/yuhan/cat-cafe/clowder-ai-air-pro-check）
 > 改动前基线：Go 用例 TestGptProExternalACP 8.7s 通过；Node 用例全绿。
 
 ## 0. 目标
@@ -13,7 +13,7 @@
 ## 1. 红线（违反任一条即退回）
 
 1. 只在隔离工作树 `/Users/yuhan/cat-cafe/clowder-ai-plugins-pro-topic`（分支 `feat/gpt-pro-topic-bindings`，基于 a3fadfa）改动。
-2. **禁止**改动 `/Users/yuhan/cat-cafe/clowder-ai-plugins-pro-acp`：现役 3030 直接从该工作树加载插件，改了即生效。
+2. **禁止**改动 `/Users/yuhan/cat-cafe/clowder-ai-plugins-pro-acp`：该工作树是现役 gpt-pro 登记的本地更新来源（plugin check / update 会从这里同步），改它有污染现役来源的风险。
 3. 禁止 push；禁止 `clowder plugin reload` / `restart`；禁止改 `/Users/yuhan/cat-cafe/cat-cafe-runtime/.cat-cafe/plugin-host/personal-chrome-host/` 下任何文件（pairing.json、conversation-binding.json、扩展目录、账本）。
 4. 禁止向真实 ChatGPT 发消息；禁止读写真实数据目录 `/Users/yuhan/.clowder-l/gpt-pro-deliveries`（测试一律 mkdtemp）。
 5. 不把旧版 personal-chrome-companion 的运行时代码 import 进插件（保持 v0.4.0「仅套接字 + 只读 pairing.json」的边界）；授权列表只读。
